@@ -27,6 +27,7 @@ LEGACY_SECRETS_FILE = 'secrets.json'
 _ENC_PREFIX = "gfmtenc1:"
 
 _warned_unencrypted = False
+_warned_encrypted_without_key = False
 
 # Whether the most recent _load() actually read auth.yaml successfully - a
 # corrupt/unreadable file silently falls back to {} below, indistinguishable
@@ -80,9 +81,28 @@ def _encrypt(value):
 
 
 def _decrypt(value):
+    if not isinstance(value, str) or not value.startswith(_ENC_PREFIX):
+        return value  # plain text - predates a key being set, or was written without one
     key = _encryption_key()
-    if key is None or not isinstance(value, str) or not value.startswith(_ENC_PREFIX):
-        return value  # not encrypted (no key configured, or predates one being set)
+    if key is None:
+        # Encrypted at rest (SECRETS_ENCRYPTION_KEY was set when this was
+        # written) but no key is configured now, so there is no way to read
+        # it. Treat it as missing rather than returning the ciphertext as if
+        # it were the real value - doing that used to hand Google the literal
+        # "gfmtenc1:..." string as an OAuth token, which surfaced as a
+        # confusing BadAuthentication error instead of a normal re-login.
+        # get_cached_value_or_set() then regenerates the value (and writes it
+        # back unencrypted, since no key is set), so the app keeps working
+        # after signing in again.
+        global _warned_encrypted_without_key
+        if not _warned_encrypted_without_key:
+            _warned_encrypted_without_key = True
+            logger.error(
+                "Stored credentials are encrypted but SECRETS_ENCRYPTION_KEY is "
+                "not set - they cannot be read. Set the key used to write them, "
+                "or sign in again to regenerate them."
+            )
+        return None
     try:
         blob = base64.b64decode(value[len(_ENC_PREFIX):])
         nonce, ciphertext = blob[:12], blob[12:]

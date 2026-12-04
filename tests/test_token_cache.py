@@ -133,6 +133,46 @@ def test_wrong_encryption_key_fails_closed_instead_of_crashing(secrets_dir, monk
     assert token_cache.get_cached_value("username") is None
 
 
+def test_encrypted_value_is_unreadable_when_key_is_unset(secrets_dir, monkeypatch):
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "a-key")
+    token_cache.set_cached_value("aas_token", "the-real-token")
+
+    monkeypatch.delenv("SECRETS_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setattr(token_cache, "_warned_encrypted_without_key", False)
+    # Not the ciphertext: returning it would have callers treat the literal
+    # "gfmtenc1:..." blob as a real credential (the BadAuthentication bug).
+    assert token_cache.get_cached_value("aas_token") is None
+
+
+def test_missing_key_regenerates_and_overwrites_an_unreadable_value(secrets_dir, monkeypatch):
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "a-key")
+    token_cache.set_cached_value("aas_token", "the-real-token")
+
+    monkeypatch.delenv("SECRETS_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setattr(token_cache, "_warned_encrypted_without_key", False)
+    assert token_cache.get_cached_value_or_set("aas_token", lambda: "fresh-token") == "fresh-token"
+
+    # Now stored in the plain-text mode that's actually in effect, so the next
+    # read (and every later run without the key) works.
+    assert token_cache.get_cached_value("aas_token") == "fresh-token"
+    assert "gfmtenc1:" not in (secrets_dir / "auth.yaml").read_text()
+
+
+def test_warns_once_when_encrypted_values_have_no_key(secrets_dir, monkeypatch, caplog):
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "a-key")
+    token_cache.set_cached_value("aas_token", "the-real-token")
+
+    monkeypatch.delenv("SECRETS_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setattr(token_cache, "_warned_encrypted_without_key", False)
+
+    with caplog.at_level("ERROR", logger="Auth.token_cache"):
+        token_cache.get_cached_value("aas_token")
+        token_cache.get_cached_value("aas_token")
+
+    errors = [r for r in caplog.records if "SECRETS_ENCRYPTION_KEY is not set" in r.message]
+    assert len(errors) == 1  # only the first call logs it, not every call
+
+
 def test_get_cached_values_with_prefix_decrypts_each_entry(secrets_dir, monkeypatch):
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "a-key")
     token_cache.set_cached_value("shared_key_v1", "a")
