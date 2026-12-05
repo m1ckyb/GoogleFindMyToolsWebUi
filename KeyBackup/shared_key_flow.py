@@ -14,6 +14,10 @@ from selenium.webdriver.support.ui import WebDriverWait
 from Auth.auth_flow import SIGN_IN_WAIT_S
 from Auth.token_cache import set_cached_value
 from chrome_driver import create_driver
+from KeyBackup.owner_key_versions import (
+    OWNER_KEY_VERSIONS_FIELD,
+    from_vault_entries,
+)
 from KeyBackup.response_parser import get_fmdn_shared_key
 from KeyBackup.shared_key_request import get_security_domain_request_url
 from KeyBackup.vault_web_api import fetch_vault_keys_via_web_app
@@ -56,9 +60,15 @@ def request_shared_key_flow():
         # SpotApi/GetEidInfoForE2eeDevices/get_owner_key.py's
         # get_owner_key_from_wrapped_blob(). Any failure here is non-fatal to
         # sign-in; the unlock-page flow below is still the primary path.
-        for entry in fetch_vault_keys_via_web_app(driver):
+        vault_entries = fetch_vault_keys_via_web_app(driver)
+        for entry in vault_entries:
             if entry["domain"] == "finder_hw":
                 set_cached_value(f"encrypted_owner_key_v{entry['version']}", entry["key"].hex())
+        owner_key_versions = from_vault_entries(vault_entries)
+        if owner_key_versions:
+            # Kept in the Home Assistant bundle shape so export_secrets.py can
+            # pass it through unchanged (see export_secrets.py).
+            set_cached_value(OWNER_KEY_VERSIONS_FIELD, owner_key_versions)
 
         # Open the security domain request URL
         security_url = get_security_domain_request_url()
