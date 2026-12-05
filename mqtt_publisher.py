@@ -35,6 +35,28 @@ import paho.mqtt.client as mqtt
 
 logger = logging.getLogger(__name__)
 
+
+def _to_isoformat(value: Any) -> str:
+    """Convert a time value to an ISO 8601 string.
+
+    Accepts datetime objects, numeric Unix timestamps (int/float), or ISO
+    strings. Falls back to the current UTC time when the value can't be
+    converted (keeps the payload shape consistent for Home Assistant's
+    timestamp device class).
+    """
+    if value is None:
+        return datetime.now(UTC).isoformat()
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(value, tz=UTC).isoformat()
+        except (OverflowError, OSError, ValueError):
+            return datetime.now(UTC).isoformat()
+    if isinstance(value, str):
+        return value
+    return datetime.now(UTC).isoformat()
+
 # MQTT client singleton
 _mqtt_client: mqtt.Client | None = None
 _configured = False
@@ -246,7 +268,7 @@ def publish_location(
     latitude: float,
     longitude: float,
     accuracy: float | None = None,
-    last_seen: datetime | None = None,
+    last_seen: Any = None,
     battery_level: int | None = None,
     source: str = "poll",
 ) -> bool:
@@ -262,7 +284,8 @@ def publish_location(
         latitude: Latitude in decimal degrees
         longitude: Longitude in decimal degrees
         accuracy: Location accuracy in meters (optional)
-        last_seen: Timestamp of last sighting (default: now)
+        last_seen: Timestamp of last sighting (datetime, Unix timestamp, or
+            ISO string; default: now)
         battery_level: Battery percentage 0-100 (optional)
         source: Source of location data ("poll" or "locate")
 
@@ -285,7 +308,7 @@ def publish_location(
         "latitude": latitude,
         "longitude": longitude,
         "accuracy": accuracy,
-        "last_seen": (last_seen or datetime.now(UTC)).isoformat(),
+        "last_seen": _to_isoformat(last_seen),
         "battery_level": battery_level,
         "source": source,
     }

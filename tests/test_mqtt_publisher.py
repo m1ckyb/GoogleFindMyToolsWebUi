@@ -1,5 +1,6 @@
 """Tests for MQTT publisher."""
 import json
+from datetime import UTC, datetime
 from unittest.mock import Mock, patch
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from mqtt_publisher import (
     _get_config,
     _sanitize_topic,
+    _to_isoformat,
     publish_location,
 )
 
@@ -144,5 +146,88 @@ def test_discovery_only_happens_once(mock_client_class, mqtt_env):
     # Second publish: 1 location only (discovery already done)
     assert first_call_count == 7
     assert second_call_count == 8  # 7 + 1 location
+
+    mqtt_publisher.disconnect()
+
+
+def test_to_isoformat_handles_none():
+    """None should fall back to the current time (still a valid ISO string)."""
+    result = _to_isoformat(None)
+    assert isinstance(result, str)
+    # Should parse back as an ISO datetime without raising
+    datetime.fromisoformat(result)
+
+
+def test_to_isoformat_handles_datetime():
+    """Datetime objects should pass through with their timezone preserved."""
+    dt = datetime(2026, 12, 5, 14, 25, 51, tzinfo=UTC)
+    result = _to_isoformat(dt)
+    assert result == dt.isoformat()
+
+
+def test_to_isoformat_handles_int_timestamp():
+    """Unix timestamps as integers must convert without raising (the bug fix)."""
+    # This is exactly what the WebUI's location dict passes in
+    ts = 1796478992
+    result = _to_isoformat(ts)
+    assert isinstance(result, str)
+    parsed = datetime.fromisoformat(result)
+    assert parsed.timestamp() == pytest.approx(float(ts), abs=1)
+
+
+def test_to_isoformat_handles_float_timestamp():
+    """Float timestamps should also work."""
+    result = _to_isoformat(1796478992.5)
+    datetime.fromisoformat(result)  # must parse
+
+
+def test_to_isoformat_handles_string():
+    """ISO strings should pass through unchanged."""
+    iso = "2026-12-05T14:25:51+00:00"
+    assert _to_isoformat(iso) == iso
+
+
+def test_to_isoformat_handles_garbage():
+    """Unexpected types must fall back to current time rather than crash."""
+    result = _to_isoformat(object())
+    datetime.fromisoformat(result)  # must parse
+
+
+@patch("mqtt_publisher.mqtt.Client")
+def test_publish_location_handles_int_timestamp(mock_client_class, mqtt_env):
+    """publish_location must accept an integer 'time' (the real bug scenario)."""
+    mock_client = Mock()
+    mock_client_class.return_value = mock_client
+    mock_result = Mock()
+    mock_result.rc = 0
+    mock_client.publish.return_value = mock_result
+
+    import mqtt_publisher
+    mqtt_publisher._mqtt_client = None
+    mqtt_publisher._configured = False
+    mqtt_publisher._discovered_devices.clear()
+
+    # This is exactly the shape the WebUI's location dict has in the logs
+    success = publish_location(
+        device_id="6b0f41b7-0000-2ef9-ac1c-089e082ea830",
+        device_name="Michael's Wallet",
+        latitude=-34.4293329,
+        longitude=150.8881427,
+        accuracy=32.16,
+        last_seen=1796478992,  # Unix timestamp int - used to crash here
+        source="manual",
+    )
+
+    assert success is True
+
+    # Find the location publish call (last one)
+    calls = mock_client.publish.call_args_list
+    location_call = calls[-1]
+    payload = json.loads(location_call[0][1])
+    assert payload["latitude"] == -34.4293329
+    assert payload["longitude"] == 150.8881427
+    # last_seen should be an ISO string, not the original int
+    assert isinstance(payload["last_seen"], str)
+    datetime.fromisoformat(payload["last_seen"])
 
     mqtt_publisher.disconnect()
