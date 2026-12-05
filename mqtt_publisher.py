@@ -182,6 +182,46 @@ def _handle_stop_sound(device_id: str, device_name: str) -> None:
         logger.error("MQTT command: stop_sound failed for %s: %s", device_name, exc)
 
 
+def _handle_poll_interval(device_id: str, device_name: str, interval: int) -> None:
+    """Handle poll_interval set command from Home Assistant."""
+    logger.info("MQTT command: set poll_interval for %s (%s) to %d seconds", device_name, device_id, interval)
+    try:
+        from webui.forwarders import config_store
+        
+        # Get current device config
+        device_cfg = config_store.get_device_config(device_id)
+        
+        if not device_cfg:
+            logger.error("MQTT command: device %s not found", device_id)
+            return
+        
+        # Update MQTT polling interval
+        if "mqtt" not in device_cfg:
+            device_cfg["mqtt"] = {}
+        
+        device_cfg["mqtt"]["polling_interval"] = interval
+        # Enable polling if it's not already enabled
+        device_cfg["mqtt"]["polling_enabled"] = True
+        
+        # Save updated config
+        config_store.set_device_config(device_id, device_cfg)
+        logger.info("MQTT command: poll_interval updated for %s to %d seconds", device_name, interval)
+        
+        # Publish the new state
+        config = _get_config()
+        topic = f"{config['topic_prefix']}/{_sanitize_topic(device_name)}/poll_interval"
+        client = _ensure_client()
+        if client:
+            client.publish(topic, str(interval), qos=1, retain=True)
+            
+        # Restart the poller with the new interval
+        from webui.mqtt_poller import start_mqtt_polling, stop_mqtt_polling
+        stop_mqtt_polling(device_id)
+        start_mqtt_polling(device_id)
+    except Exception as exc:
+        logger.error("MQTT command: poll_interval failed for %s: %s", device_name, exc)
+
+
 def _on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
     """Handle incoming MQTT messages from Home Assistant (button presses)."""
     import asyncio
@@ -196,7 +236,29 @@ def _on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> No
         device_name_sanitized = topic_parts[-2]
         command = topic_parts[-1]
         
-        # Look up the device in the registry
+        # Handle poll_interval/set specially (topic ends with poll_interval/set)
+        if len(topic_parts) >= 3 and topic_parts[-1] == "set" and topic_parts[-2] == "poll_interval":
+            # This is a poll_interval/set command
+            # Find the device name from the sanitized topic parts
+            # Topic format: prefix/device_name/poll_interval/set
+            if len(topic_parts) >= 4:
+                device_name_sanitized = topic_parts[-3]
+                device_info = _device_registry.get(device_name_sanitized)
+                if not device_info:
+                    logger.warning("MQTT command received for unknown device: %s", device_name_sanitized)
+                    return
+                
+                device_id = device_info["device_id"]
+                device_name = device_info["device_name"]
+                
+                try:
+                    interval = int(msg.payload.decode())
+                    _handle_poll_interval(device_id, device_name, interval)
+                except ValueError:
+                    logger.error("MQTT command: invalid poll_interval value: %s", msg.payload)
+            return
+        
+        # Look up the device in the registry for other commands
         device_info = _device_registry.get(device_name_sanitized)
         if not device_info:
             logger.warning("MQTT command received for unknown device: %s", device_name_sanitized)
@@ -347,7 +409,7 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "unique_id": f"{node_id}_tracker",
                 "state_topic": state_topic,
                 "json_attributes_topic": state_topic,
-                "value_template": "{% if value_json.latitude is defined and value_json.longitude is defined %}not_home{% else %}unknown{% endif %}",
+                "value_template": "{% if value_json.latitude is not none and value_json.longitude is not none %}not_home{% else %}unknown{% endif %}",
                 "latitude_value_template": "{{ value_json.latitude }}",
                 "longitude_value_template": "{{ value_json.longitude }}",
                 "source_type": "gps",
@@ -504,6 +566,24 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "icon": "mdi:speaker-off",
             },
         },
+        # Automatic polling interval (number entity)
+        {
+            "component": "number",
+            "object_id": f"{node_id}_poll_interval",
+            "config": {
+                "device": device_block,
+                "name": "Poll interval",
+                "unique_id": f"{node_id}_poll_interval",
+                "command_topic": f"{config['topic_prefix']}/{sanitized}/poll_interval/set",
+                "state_topic": f"{config['topic_prefix']}/{sanitized}/poll_interval",
+                "min": 0,
+                "max": 86400,  # 24 hours in seconds
+                "step": 60,  # 1 minute steps
+                "unit_of_measurement": "s",
+                "icon": "mdi:timer-outline",
+                "entity_category": "config",
+            },
+        },
     ]
 
     try:
@@ -521,6 +601,15 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
         client.subscribe(f"{config['topic_prefix']}/{sanitized}/locate_now")
         client.subscribe(f"{config['topic_prefix']}/{sanitized}/play_sound")
         client.subscribe(f"{config['topic_prefix']}/{sanitized}/stop_sound")
+        client.subscribe(f"{config['topic_prefix']}/{sanitized}/poll_interval/set")
+
+        # Publish current poll_interval state
+        from webui.forwarders import config_store
+        device_cfg = config_store.get_device_config(device_id)
+        if device_cfg and "mqtt" in device_cfg:
+            current_interval = device_cfg["mqtt"].get("polling_interval", 300)
+            poll_topic = f"{config['topic_prefix']}/{sanitized}/poll_interval"
+            client.publish(poll_topic, str(current_interval), qos=1, retain=True)
 
         _discovered_devices.add(device_id)
         logger.info(
