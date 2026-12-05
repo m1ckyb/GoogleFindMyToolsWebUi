@@ -173,16 +173,12 @@ async def start_all_enabled() -> None:
     
     Called during application startup.
     """
-    from webui.forwarders.config_store import get_all_device_configs
+    from webui.forwarders.config_store import all_devices
     
-    devices = get_all_device_configs()
+    devices = all_devices()
     started = 0
     
-    for device_cfg in devices:
-        canonic_id = device_cfg.get("canonic_id")
-        if not canonic_id:
-            continue
-        
+    for canonic_id, device_cfg in devices.items():
         config = get_mqtt_poll_config(canonic_id)
         if config["enabled"]:
             start_mqtt_polling(canonic_id)
