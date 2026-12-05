@@ -99,7 +99,7 @@ async def _poll_device(canonic_id: str) -> None:
                         from mqtt_publisher import publish_location
                         
                         latest = locations[0]
-                        await publish_location(
+                        publish_location(
                             canonic_id,
                             display_name,
                             latest.get("latitude"),
