@@ -237,6 +237,25 @@ async def _poll_device(canonic_id: str):
                 "source": "poll",
             })
 
+            # MQTT publishing - publish the most recent location if we have one
+            if display_locations:
+                latest = display_locations[0]  # sort_newest_first already sorted
+                try:
+                    from mqtt_publisher import publish_location
+                    await asyncio.to_thread(
+                        publish_location,
+                        canonic_id,
+                        google_name,
+                        latest.get("latitude", 0.0),
+                        latest.get("longitude", 0.0),
+                        latest.get("accuracy"),
+                        latest.get("time"),
+                        latest.get("battery_level"),
+                        "poll",
+                    )
+                except Exception as exc:
+                    logger.debug("MQTT publish failed for %s: %s", name, exc)
+
         # A device with endpoints is covered here, on every poll tick,
         # instead of by webui/staleness.py's own separate sweep - see that
         # module's docstring. No-ops immediately for a device with alerting
@@ -300,6 +319,26 @@ async def forward_now(canonic_id: str, index: int) -> dict | None:
 
     state = {k: merged[k] for k in latest_values_store.STATE_KEYS if k in merged}
     latest_values_store.set_endpoint_state(canonic_id, url, state)
+
+    # MQTT publishing - publish the most recent location if we have one
+    if locations:
+        latest = locations[0]  # Most recent location
+        try:
+            from mqtt_publisher import publish_location
+            await asyncio.to_thread(
+                publish_location,
+                canonic_id,
+                google_name,
+                latest.get("latitude", 0.0),
+                latest.get("longitude", 0.0),
+                latest.get("accuracy"),
+                latest.get("time"),
+                latest.get("battery_level"),
+                "locate",
+            )
+        except Exception as exc:
+            logger.debug("MQTT publish failed for %s: %s", name, exc)
+
     return merged
 
 
