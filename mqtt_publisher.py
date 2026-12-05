@@ -147,7 +147,7 @@ def _handle_stop_sound(device_id: str, device_name: str) -> None:
         logger.error("MQTT command: stop_sound failed for %s: %s", device_name, exc)
 
 
-def _handle_poll_interval(device_id: str, device_name: str, interval: int) -> None:
+async def _handle_poll_interval(device_id: str, device_name: str, interval: int) -> None:
     """Handle poll_interval set command from Home Assistant."""
     logger.info("MQTT command: set poll_interval for %s (%s) to %d seconds", device_name, device_id, interval)
     try:
@@ -223,7 +223,12 @@ def _on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> No
                 
                 try:
                     interval = int(msg.payload.decode())
-                    _handle_poll_interval(device_id, device_name, interval)
+                    # Handle poll_interval asynchronously since it needs to start the poller
+                    loop = asyncio.get_event_loop()
+                    if loop.is_running():
+                        asyncio.create_task(_handle_poll_interval(device_id, device_name, interval))
+                    else:
+                        loop.run_until_complete(_handle_poll_interval(device_id, device_name, interval))
                 except ValueError:
                     logger.error("MQTT command: invalid poll_interval value: %s", msg.payload)
             return
