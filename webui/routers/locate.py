@@ -66,6 +66,7 @@ async def locate(request: Request, canonic_id: str, name: str = ""):
 
         # MQTT publishing - publish the most recent location if we have one
         latest = display_locations[0]
+        logger.info("MQTT: Publishing location for %s: %s", display_name, latest)
         try:
             await asyncio.to_thread(
                 publish_location,
@@ -78,8 +79,9 @@ async def locate(request: Request, canonic_id: str, name: str = ""):
                 latest.get("battery_level"),
                 "manual",
             )
+            logger.info("MQTT: Successfully published location for %s", display_name)
         except Exception as exc:
-            logger.debug("MQTT publish failed for %s: %s", display_name, exc)
+            logger.warning("MQTT publish failed for %s: %s", display_name, exc)
 
     await manager.broadcast({
         "type": "locate_result",

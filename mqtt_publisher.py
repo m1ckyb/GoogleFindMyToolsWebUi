@@ -293,7 +293,8 @@ def publish_location(
     try:
         result = client.publish(topic, json.dumps(payload), qos=1, retain=True)
         result.wait_for_publish()
-        logger.debug("Published location for %s to %s", device_name, topic)
+        logger.info("Published location for %s to %s", device_name, topic)
+        logger.debug("Location payload: %s", payload)
         return result.rc == mqtt.MQTT_ERR_SUCCESS
     except Exception as exc:
         logger.error("Failed to publish MQTT message for %s: %s", device_name, exc)
