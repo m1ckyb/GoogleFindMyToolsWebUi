@@ -17,6 +17,7 @@ from webui import (
     esp_idf_provisioning,
     firmware_build,
     log_capture,
+    mqtt_poller,
     notify,
     scheduler,
     settings_store,
@@ -73,6 +74,8 @@ async def lifespan(app: FastAPI):
         staleness_task = asyncio.create_task(staleness.sweep_loop())
         # On by default, returns straight away with EID_UPLOAD=off, see webui/eid_upload.py.
         eid_upload_task = asyncio.create_task(eid_upload.upload_loop())
+        # Start MQTT polling for devices with it enabled (independent of forwarding scheduler).
+        await mqtt_poller.start_all_enabled()
         # Reclaim anything that grew while the app was down: a /firmware volume
         # (firmware_builds and the on-demand ESP-IDF toolchain, see config.py's
         # GFMT_FIRMWARE_* / GFMT_ESP_IDF_IDLE_TTL_S) shouldn't need a manual
@@ -86,6 +89,7 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(esp_idf_provisioning.cleanup_if_stale)
     yield
     scheduler.stop_all()
+    mqtt_poller.stop_all_polling()
     if staleness_task is not None:
         staleness_task.cancel()
     if eid_upload_task is not None:

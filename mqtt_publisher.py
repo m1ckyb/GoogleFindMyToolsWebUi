@@ -347,6 +347,7 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "unique_id": f"{node_id}_tracker",
                 "state_topic": state_topic,
                 "json_attributes_topic": state_topic,
+                "value_template": "{% if value_json.latitude is defined and value_json.longitude is defined %}not_home{% else %}unknown{% endif %}",
                 "latitude_value_template": "{{ value_json.latitude }}",
                 "longitude_value_template": "{{ value_json.longitude }}",
                 "source_type": "gps",

@@ -4,7 +4,7 @@ import yaml
 from croniter import croniter
 from fastapi import APIRouter, Form, HTTPException, Request
 
-from webui import demo_mode, scheduler
+from webui import demo_mode, mqtt_poller, scheduler
 from webui.auth_state import login_required
 from webui.forwarders import (
     BUILTIN_VARIABLES_FROM_APP,
@@ -259,3 +259,51 @@ async def update_device_settings(
     saved_overrides = {canonic_id: {"config": device_cfg, "error": None}} if demo_mode.is_demo_mode() else None
     row = await settings_service.row(canonic_id, overrides=saved_overrides, saved=True)
     return _form_response(request, row)
+
+
+# ============================================================================
+# MQTT Polling Configuration Endpoints
+# ============================================================================
+
+@router.get("/settings/devices/{canonic_id}/mqtt")
+@login_required
+async def get_mqtt_polling_config(canonic_id: str):
+    """Get MQTT polling configuration for a device.
+    
+    Returns:
+        JSON with polling_enabled and polling_interval
+    """
+    config = mqtt_poller.get_mqtt_poll_config(canonic_id)
+    return {
+        "polling_enabled": config["enabled"],
+        "polling_interval": config["interval"],
+    }
+
+
+@router.post("/settings/devices/{canonic_id}/mqtt")
+@login_required
+async def set_mqtt_polling_config(
+    canonic_id: str,
+    enabled: bool = Form(...),
+    interval: int = Form(300),
+):
+    """Set MQTT polling configuration for a device.
+    
+    Args:
+        canonic_id: Device identifier
+        enabled: Whether to enable MQTT polling
+        interval: Polling interval in seconds (minimum 60)
+    """
+    mqtt_poller.set_mqtt_poll_config(canonic_id, enabled, interval)
+    
+    # Start or stop polling based on the new config
+    if enabled:
+        mqtt_poller.start_mqtt_polling(canonic_id)
+    else:
+        mqtt_poller.stop_mqtt_polling(canonic_id)
+    
+    return {
+        "success": True,
+        "polling_enabled": enabled,
+        "polling_interval": interval,
+    }

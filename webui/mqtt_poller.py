@@ -1,0 +1,192 @@
+"""MQTT polling scheduler for automatic location updates.
+
+This module provides automatic polling for devices with MQTT enabled,
+independent of the forwarding scheduler. It allows users to get regular
+location updates without needing to configure forwarding endpoints.
+"""
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+from webui import device_location_store
+from webui.deps import locate_device
+from webui.forwarders import config_store
+
+logger = logging.getLogger(__name__)
+
+# Track active polling tasks
+_polling_tasks: dict[str, asyncio.Task] = {}
+
+
+def get_mqtt_poll_config(canonic_id: str) -> dict[str, Any]:
+    """Get MQTT polling configuration for a device.
+    
+    Returns:
+        Dict with keys:
+        - enabled: bool - whether MQTT polling is enabled
+        - interval: int - polling interval in seconds (default: 300 = 5 minutes)
+    """
+    device_cfg = config_store.get_device_config(canonic_id)
+    if not device_cfg:
+        return {"enabled": False, "interval": 300}
+    
+    mqtt_cfg = device_cfg.get("mqtt", {})
+    return {
+        "enabled": mqtt_cfg.get("polling_enabled", False),
+        "interval": max(60, mqtt_cfg.get("polling_interval", 300)),  # Minimum 1 minute
+    }
+
+
+def set_mqtt_poll_config(canonic_id: str, enabled: bool, interval: int = 300) -> None:
+    """Set MQTT polling configuration for a device.
+    
+    Args:
+        canonic_id: Device identifier
+        enabled: Whether to enable MQTT polling
+        interval: Polling interval in seconds (minimum 60)
+    """
+    device_cfg = config_store.get_device_config(canonic_id)
+    if not device_cfg:
+        logger.warning("Cannot set MQTT poll config: device %s not found", canonic_id)
+        return
+    
+    if "mqtt" not in device_cfg:
+        device_cfg["mqtt"] = {}
+    
+    device_cfg["mqtt"]["polling_enabled"] = enabled
+    device_cfg["mqtt"]["polling_interval"] = max(60, interval)
+    
+    config_store.set_device_config(canonic_id, device_cfg)
+    logger.info(
+        "MQTT polling %s for %s (interval: %ds)",
+        "enabled" if enabled else "disabled",
+        canonic_id,
+        device_cfg["mqtt"]["polling_interval"],
+    )
+
+
+async def _poll_device(canonic_id: str) -> None:
+    """Poll a device for location and publish to MQTT.
+    
+    This runs in a loop, polling at the configured interval.
+    """
+    device_cfg = config_store.get_device_config(canonic_id)
+    if not device_cfg:
+        logger.warning("MQTT poller: device %s not found", canonic_id)
+        return
+    
+    display_name = device_cfg.get("display_name", canonic_id)
+    logger.info("MQTT poller started for %s", display_name)
+    
+    try:
+        while True:
+            # Get current config (in case it changed)
+            config = get_mqtt_poll_config(canonic_id)
+            
+            if not config["enabled"]:
+                logger.info("MQTT polling disabled for %s, stopping poller", display_name)
+                break
+            
+            # Poll for location
+            try:
+                locations = await locate_device(canonic_id, display_name)
+                
+                if locations:
+                    # Publish to MQTT
+                    try:
+                        from mqtt_publisher import publish_location
+                        
+                        latest = locations[0]
+                        await publish_location(
+                            canonic_id,
+                            display_name,
+                            latest.get("latitude"),
+                            latest.get("longitude"),
+                            latest.get("accuracy"),
+                            latest.get("time"),
+                            latest.get("battery_level"),
+                            "poll",
+                            latest.get("is_own_report"),
+                            latest.get("status"),
+                            latest.get("status_id"),
+                        )
+                        logger.debug("MQTT poller: published location for %s", display_name)
+                    except Exception as exc:
+                        logger.warning("MQTT poller: failed to publish location for %s: %s", display_name, exc)
+                else:
+                    logger.debug("MQTT poller: no location found for %s", display_name)
+            
+            except Exception as exc:
+                logger.warning("MQTT poller: locate failed for %s: %s", display_name, exc)
+            
+            # Wait for next poll
+            await asyncio.sleep(config["interval"])
+    
+    except asyncio.CancelledError:
+        logger.info("MQTT poller cancelled for %s", display_name)
+        raise
+
+
+def start_mqtt_polling(canonic_id: str) -> None:
+    """Start MQTT polling for a device.
+    
+    If polling is already running for this device, it will be cancelled and restarted.
+    """
+    # Cancel existing task if any
+    if canonic_id in _polling_tasks:
+        existing = _polling_tasks[canonic_id]
+        if not existing.done():
+            existing.cancel()
+    
+    # Check if polling is enabled
+    config = get_mqtt_poll_config(canonic_id)
+    if not config["enabled"]:
+        logger.debug("MQTT polling not enabled for %s", canonic_id)
+        return
+    
+    # Start new polling task
+    task = asyncio.create_task(_poll_device(canonic_id))
+    _polling_tasks[canonic_id] = task
+    logger.info("Started MQTT polling for %s", canonic_id)
+
+
+def stop_mqtt_polling(canonic_id: str) -> None:
+    """Stop MQTT polling for a device."""
+    if canonic_id in _polling_tasks:
+        task = _polling_tasks[canonic_id]
+        if not task.done():
+            task.cancel()
+        del _polling_tasks[canonic_id]
+        logger.info("Stopped MQTT polling for %s", canonic_id)
+
+
+def stop_all_polling() -> None:
+    """Stop all MQTT polling tasks."""
+    for canonic_id in list(_polling_tasks.keys()):
+        stop_mqtt_polling(canonic_id)
+
+
+async def start_all_enabled() -> None:
+    """Start MQTT polling for all devices with polling enabled.
+    
+    Called during application startup.
+    """
+    from webui.forwarders.config_store import get_all_device_configs
+    
+    devices = get_all_device_configs()
+    started = 0
+    
+    for device_cfg in devices:
+        canonic_id = device_cfg.get("canonic_id")
+        if not canonic_id:
+            continue
+        
+        config = get_mqtt_poll_config(canonic_id)
+        if config["enabled"]:
+            start_mqtt_polling(canonic_id)
+            started += 1
+    
+    if started > 0:
+        logger.info("Started MQTT polling for %d devices", started)
