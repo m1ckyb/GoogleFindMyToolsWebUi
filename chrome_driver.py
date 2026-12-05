@@ -13,23 +13,35 @@ import undetected_chromedriver as uc
 
 logger = logging.getLogger(__name__)
 
-_VERSION_MISMATCH_SIGNATURES = ("only supports Chrome version", "session not created")
+# "session not created" alone is NOT a version mismatch - it also covers
+# "cannot connect to chrome ... chrome not reachable", which is Chrome
+# crashing at startup (e.g. the non-executable crashpad handler the Docker
+# image's zip extraction used to produce). Only the explicit wording below
+# actually means the driver is too new for the browser.
+_VERSION_MISMATCH_SIGNATURES = ("only supports chrome version",)
+_CHROME_LAUNCH_FAILURE_SIGNATURES = (
+    "cannot connect to chrome",
+    "chrome not reachable",
+    "devtoolsactiveport",
+    "chrome failed to start",
+)
 
 
 def _version_mismatch_hint(e: Exception) -> str:
-    """undetected_chromedriver fetches the chromedriver for the newest Stable
-    Chrome, which can be ahead of the Chrome binary actually installed or
-    cached - Chrome's staged rollout (and the Docker app's cached Chrome for
-    Testing download) vs. chromedriver's own release cadence. Selenium
-    surfaces that as a "session not created: This version of ChromeDriver
-    only supports Chrome version N" error, which otherwise reads like any
-    other opaque failure in this chain. Detected here so it points at the
-    actual ways out instead of leaving the raw Selenium message to speak for
-    itself."""
-    if any(sig in str(e) for sig in _VERSION_MISMATCH_SIGNATURES):
+    """Distinguish the opaque "session not created" failures: a genuine
+    chromedriver/browser version mismatch, versus Chrome having been found
+    but crashing before it opened its debugging port. Both otherwise read
+    the same, and pointing at GFMT_CHROME_BINARY for the latter sends people
+    after the wrong problem."""
+    text = str(e).lower()
+    if any(sig in text for sig in _VERSION_MISMATCH_SIGNATURES):
         return (" This looks like a Chrome/chromedriver version mismatch - set "
                 "GFMT_CHROME_BINARY to a specific Chrome executable, or use the "
                 "Docker app instead (it downloads a matched Chrome build automatically).")
+    if any(sig in text for sig in _CHROME_LAUNCH_FAILURE_SIGNATURES):
+        return (" Chrome was found but exited before accepting a connection - the error above is "
+                "Chrome's own startup failure (e.g. a missing shared library, a non-executable helper, "
+                "or no display). Check the logs for Chrome's stderr.")
     return ""
 
 

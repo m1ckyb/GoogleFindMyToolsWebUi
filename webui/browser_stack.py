@@ -41,6 +41,21 @@ _SUBPROCESS_TIMEOUT_S = 180
 _processes: dict[str, asyncio.subprocess.Process] = {}
 _chrome_bin: str | None = None
 
+# Chrome for Testing's zip marks these executable, but zipfile.extractall()
+# drops every mode bit - and Chrome aborts at startup if it can't spawn
+# chrome_crashpad_handler ("FATAL ... posix_spawn ... Permission denied"),
+# before its remote-debugging port ever opens. chromedriver then reports that
+# as "cannot connect to chrome ... chrome not reachable", which reads like a
+# version mismatch but is really just a non-executable helper.
+_CHROME_EXECUTABLES = ("chrome", "chrome-wrapper", "chrome_crashpad_handler", "chrome_sandbox")
+
+
+def _ensure_chrome_executables(chrome_dir: str):
+    for name in _CHROME_EXECUTABLES:
+        path = os.path.join(chrome_dir, name)
+        if os.path.exists(path):
+            os.chmod(path, 0o755)
+
 
 def _runtime_dir() -> str:
     d = config.GFMT_BROWSER_RUNTIME_DIR
@@ -213,9 +228,12 @@ async def download_chrome(on_progress: ProgressCallback = _no_progress) -> str:
     global _chrome_bin
 
     # teardown() doesn't delete chrome-linux64 between attempts - reuse a
-    # previous fetch instead of re-downloading/re-extracting.
+    # previous fetch instead of re-downloading/re-extracting. Repair the
+    # executable bits too: a cache extracted by an older build dropped them,
+    # and Chrome cannot start without them (see _CHROME_EXECUTABLES).
     cached_bin = os.path.join(_runtime_dir(), "chrome-linux64", "chrome")
     if os.path.exists(cached_bin) and os.access(cached_bin, os.X_OK):
+        _ensure_chrome_executables(os.path.dirname(cached_bin))
         await on_progress("extracting", "Chrome already downloaded.", 70)
         _chrome_bin = cached_bin
         return cached_bin
@@ -255,12 +273,20 @@ async def download_chrome(on_progress: ProgressCallback = _no_progress) -> str:
 
     def _extract():
         with zipfile.ZipFile(zip_path) as zf:
-            zf.extractall(runtime_dir)
+            for info in zf.infolist():
+                extracted = zf.extract(info, runtime_dir)
+                # extractall() silently drops the Unix mode bits stored in
+                # the zip; restore them so the crashpad handler and other
+                # helpers stay executable.
+                mode = (info.external_attr >> 16) & 0o777
+                if mode:
+                    os.chmod(extracted, mode)
         os.remove(zip_path)
 
     await asyncio.to_thread(_extract)
 
     chrome_bin = os.path.join(runtime_dir, "chrome-linux64", "chrome")
+    _ensure_chrome_executables(os.path.dirname(chrome_bin))
     os.chmod(chrome_bin, 0o755)
 
     await on_progress("extracting", "Chrome ready.", 70)

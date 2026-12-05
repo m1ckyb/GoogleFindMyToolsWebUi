@@ -3,6 +3,7 @@ Chrome/Xvfb/x11vnc/noVNC stack itself, independent of the sign-in state
 machine built on top of it (see tests/test_browser_provisioning.py)."""
 
 import asyncio
+import os
 import time
 import urllib.request
 
@@ -130,6 +131,79 @@ async def test_download_chrome_times_out_with_a_clear_message(monkeypatch, tmp_p
 
     with pytest.raises(RuntimeError, match="Timed out after 0.05s downloading Chrome"):
         await browser_stack.download_chrome()
+
+
+class _StableJsonResponse:
+    """urlopen() stand-in returning a minimal Chrome for Testing manifest."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        import json as json_module
+
+        return json_module.dumps({
+            "channels": {"Stable": {"version": "1.2.3", "downloads": {"chrome": [
+                {"platform": "linux64", "url": "http://example.invalid/chrome-linux64.zip"},
+            ]}}}
+        }).encode()
+
+
+def _write_fake_chrome_zip(path):
+    """Mirrors the real zip: the main binary and its helper programs carry a
+    0755 mode in the archive."""
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in (
+            ("chrome-linux64/chrome", b"main"),
+            ("chrome-linux64/chrome_crashpad_handler", b"helper"),
+            ("chrome-linux64/icudtl.dat", b"data"),
+        ):
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (0o755 if not name.endswith(".dat") else 0o644) << 16
+            zf.writestr(info, data)
+
+
+async def test_download_chrome_keeps_the_helper_executables_executable(monkeypatch, tmp_path):
+    source_zip = tmp_path / "source.zip"
+    _write_fake_chrome_zip(source_zip)
+
+    def fake_urlretrieve(url, path):
+        with open(source_zip, "rb") as src, open(path, "wb") as dst:
+            dst.write(src.read())
+
+    monkeypatch.setattr(browser_stack, "_runtime_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: _StableJsonResponse())
+    monkeypatch.setattr(urllib.request, "urlretrieve", fake_urlretrieve)
+
+    chrome_bin = await browser_stack.download_chrome()
+    chrome_dir = os.path.dirname(chrome_bin)
+
+    # Chrome aborts before opening its debugging port if this helper can't be
+    # spawned - zipfile.extractall() alone would leave it 0644.
+    assert os.access(os.path.join(chrome_dir, "chrome_crashpad_handler"), os.X_OK)
+    assert os.access(os.path.join(chrome_dir, "chrome"), os.X_OK)
+    assert not os.access(os.path.join(chrome_dir, "icudtl.dat"), os.X_OK)
+
+
+async def test_download_chrome_repairs_a_cache_extracted_without_exec_bits(monkeypatch, tmp_path):
+    chrome_dir = tmp_path / "chrome-linux64"
+    chrome_dir.mkdir()
+    chrome = chrome_dir / "chrome"
+    chrome.write_text("main")
+    chrome.chmod(0o755)
+    crashpad = chrome_dir / "chrome_crashpad_handler"
+    crashpad.write_text("helper")
+    crashpad.chmod(0o644)
+
+    monkeypatch.setattr(browser_stack, "_runtime_dir", lambda: str(tmp_path))
+
+    assert await browser_stack.download_chrome() == str(chrome)
+    assert os.access(crashpad, os.X_OK)
 
 
 class _FakeStdout:

@@ -1,8 +1,7 @@
-"""Unit tests for chrome_driver.py's version-mismatch hint - detecting the
-"session not created: This version of ChromeDriver only supports Chrome
-version N" failure undetected_chromedriver's auto-fetched driver can hit
-against a host's actual installed Chrome, and surfacing an actionable hint
-instead of leaving the raw Selenium message to speak for itself."""
+"""Unit tests for chrome_driver.py's failure hints and Chrome discovery -
+telling a real chromedriver/browser version mismatch apart from Chrome
+exiting at startup, and finding a Chrome install that isn't in a default
+location (per-user Windows installs, env-var overrides)."""
 
 import logging
 
@@ -13,12 +12,26 @@ import chrome_driver
 
 @pytest.mark.parametrize("message", [
     "session not created: This version of ChromeDriver only supports Chrome version 150",
-    "Message: session not created: probe failed with unhandled error",
+    "This version of ChromeDriver only supports Chrome version 150",
 ])
 def test_version_mismatch_hint_detects_known_signatures(message):
     hint = chrome_driver._version_mismatch_hint(Exception(message))
     assert "GFMT_CHROME_BINARY" in hint
     assert "Docker" in hint
+
+
+def test_chrome_launch_failure_is_not_reported_as_a_version_mismatch():
+    # The Docker image used to leave chrome_crashpad_handler non-executable,
+    # which makes Chrome abort before opening its debug port. chromedriver
+    # reports that as "session not created: cannot connect to chrome ...",
+    # which the old "session not created" signature misreported as a version
+    # mismatch and sent people after GFMT_CHROME_BINARY instead.
+    hint = chrome_driver._version_mismatch_hint(Exception(
+        "session not created: cannot connect to chrome at 127.0.0.1:46851\n"
+        "from chrome not reachable"
+    ))
+    assert "version mismatch" not in hint
+    assert "startup failure" in hint
 
 
 def test_version_mismatch_hint_ignores_unrelated_failures():
