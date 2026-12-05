@@ -53,6 +53,13 @@ services:
       - SECRETS_ENCRYPTION_KEY=${SECRETS_ENCRYPTION_KEY:-}
       - HTTPS_ENABLED=${HTTPS_ENABLED:-}
       - GFMT_TLS_SAN=${GFMT_TLS_SAN:-}
+      # MQTT integration for Home Assistant auto-discovery
+      - MQTT_ENABLED=${MQTT_ENABLED:-}
+      - MQTT_HOST=${MQTT_HOST:-}
+      - MQTT_PORT=${MQTT_PORT:-}
+      - MQTT_USERNAME=${MQTT_USERNAME:-}
+      - MQTT_PASSWORD=${MQTT_PASSWORD:-}
+      - MQTT_TOPIC_PREFIX=${MQTT_TOPIC_PREFIX:-}
     volumes:
       - data:/data
       # - firmware:/firmware
