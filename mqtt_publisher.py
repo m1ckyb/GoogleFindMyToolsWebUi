@@ -21,8 +21,17 @@ Payload format:
         "accuracy": 10,
         "last_seen": "2026-12-05T12:34:56Z",
         "battery_level": null,
-        "source": "poll" | "locate"
+        "source": "poll" | "locate",
+        "is_own_report": true,
+        "status": "LAST_KNOWN",
+        "status_id": 1,
+        "last_location": "37.7749, -122.4194"
     }
+
+Command topics (for button entities):
+    {topic_prefix}/{device_name}/locate_now - Trigger immediate location
+    {topic_prefix}/{device_name}/play_sound - Start playing sound
+    {topic_prefix}/{device_name}/stop_sound - Stop playing sound
 """
 
 import json
@@ -57,10 +66,168 @@ def _to_isoformat(value: Any) -> str:
         return value
     return datetime.now(UTC).isoformat()
 
+
+def _format_last_location(latitude: float | None, longitude: float | None) -> str:
+    """Format last location as a human-readable string."""
+    if latitude is None or longitude is None:
+        return "Unknown"
+    return f"{latitude:.6f}, {longitude:.6f}"
+
+
+def _compute_location_status(last_seen: Any) -> str:
+    """Compute location status based on how recent the last_seen timestamp is.
+    
+    Returns:
+        "OK" if within 30 minutes
+        "STALE" if within 24 hours
+        "OLD" if older than 24 hours
+        "UNKNOWN" if timestamp is invalid
+    """
+    try:
+        if isinstance(last_seen, str):
+            # Parse ISO format
+            dt = datetime.fromisoformat(last_seen.replace('Z', '+00:00'))
+        elif isinstance(last_seen, (int, float)):
+            dt = datetime.fromtimestamp(last_seen, tz=UTC)
+        elif isinstance(last_seen, datetime):
+            dt = last_seen
+        else:
+            return "UNKNOWN"
+        
+        # Ensure timezone-aware
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        
+        now = datetime.now(UTC)
+        age_minutes = (now - dt).total_seconds() / 60
+        
+        if age_minutes <= 30:
+            return "OK"
+        elif age_minutes <= 1440:  # 24 hours
+            return "STALE"
+        else:
+            return "OLD"
+    except Exception:
+        return "UNKNOWN"
+
+
+def _encode_plus_code(latitude: float | None, longitude: float | None) -> str:
+    """Encode coordinates as Open Location Code (Plus Code).
+    
+    Simple implementation using the Google Plus Code algorithm.
+    Returns a short code (4+4 format) for the given coordinates.
+    """
+    if latitude is None or longitude is None:
+        return "Unknown"
+    
+    try:
+        # Normalize latitude and longitude
+        lat = max(-90, min(90, latitude))
+        lng = max(-180, min(180, longitude))
+        
+        # Plus Code alphabet
+        alphabet = "23456789CFGHJMPQRVWX"
+        
+        # Encode latitude (first 4 chars)
+        lat_code = ""
+        lat_val = lat + 90  # Shift to positive range
+        for i in range(4):
+            digit = int(lat_val * (20 ** (3 - i))) % 20
+            lat_code += alphabet[digit]
+        
+        # Encode longitude (next 4 chars)
+        lng_code = ""
+        lng_val = lng + 180  # Shift to positive range
+        for i in range(4):
+            digit = int(lng_val * (20 ** (3 - i))) % 20
+            lng_code += alphabet[digit]
+        
+        # Combine with separator
+        return f"{lat_code}{lng_code}"
+    except Exception:
+        return "Unknown"
+
+
+# Command topic handlers
+async def _handle_locate_now(device_id: str, device_name: str) -> None:
+    """Handle locate_now command from Home Assistant."""
+    logger.info("MQTT command: locate_now for %s (%s)", device_name, device_id)
+    try:
+        from webui.deps import locate_device
+        await locate_device(device_id, device_name)
+        logger.info("MQTT command: locate_now completed for %s", device_name)
+    except Exception as exc:
+        logger.error("MQTT command: locate_now failed for %s: %s", device_name, exc)
+
+
+def _handle_play_sound(device_id: str, device_name: str) -> None:
+    """Handle play_sound command from Home Assistant."""
+    logger.info("MQTT command: play_sound for %s (%s)", device_name, device_id)
+    try:
+        from NovaApi.ExecuteAction.PlaySound.sound_action import play_sound as nova_play_sound
+        nova_play_sound(device_id, True)
+        logger.info("MQTT command: play_sound started for %s", device_name)
+    except Exception as exc:
+        logger.error("MQTT command: play_sound failed for %s: %s", device_name, exc)
+
+
+def _handle_stop_sound(device_id: str, device_name: str) -> None:
+    """Handle stop_sound command from Home Assistant."""
+    logger.info("MQTT command: stop_sound for %s (%s)", device_name, device_id)
+    try:
+        from NovaApi.ExecuteAction.PlaySound.sound_action import play_sound as nova_play_sound
+        nova_play_sound(device_id, False)
+        logger.info("MQTT command: stop_sound stopped for %s", device_name)
+    except Exception as exc:
+        logger.error("MQTT command: stop_sound failed for %s: %s", device_name, exc)
+
+
+def _on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
+    """Handle incoming MQTT messages from Home Assistant (button presses)."""
+    import asyncio
+    
+    try:
+        topic_parts = msg.topic.split('/')
+        if len(topic_parts) < 3:
+            logger.warning("MQTT command topic has unexpected format: %s", msg.topic)
+            return
+        
+        # Extract device info from topic: prefix/device_name/command
+        device_name_sanitized = topic_parts[-2]
+        command = topic_parts[-1]
+        
+        # Look up the device in the registry
+        device_info = _device_registry.get(device_name_sanitized)
+        if not device_info:
+            logger.warning("MQTT command received for unknown device: %s", device_name_sanitized)
+            return
+        
+        device_id = device_info["device_id"]
+        device_name = device_info["device_name"]
+        
+        # Handle the command
+        if command == "locate_now":
+            # locate_device is async, so we need to run it in the event loop
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                asyncio.create_task(_handle_locate_now(device_id, device_name))
+            else:
+                loop.run_until_complete(_handle_locate_now(device_id, device_name))
+        elif command == "play_sound":
+            _handle_play_sound(device_id, device_name)
+        elif command == "stop_sound":
+            _handle_stop_sound(device_id, device_name)
+        else:
+            logger.warning("MQTT unknown command: %s for device %s", command, device_name)
+        
+    except Exception as exc:
+        logger.error("Error handling MQTT message: %s", exc)
+
 # MQTT client singleton
 _mqtt_client: mqtt.Client | None = None
 _configured = False
 _discovered_devices: set[str] = set()  # Track which devices have been registered in HA
+_device_registry: dict[str, dict[str, str]] = {}  # sanitized_name -> {device_id, device_name}
 
 
 def _get_config() -> dict[str, Any]:
@@ -113,6 +280,10 @@ def _ensure_client() -> mqtt.Client | None:
     try:
         client.connect(config["host"], config["port"], keepalive=60)
         client.loop_start()
+        
+        # Set up message handler for commands
+        client.on_message = _on_message
+        
         _mqtt_client = client
         logger.info("MQTT client connected successfully")
         # Publish WebUI discovery on first connect
@@ -149,6 +320,12 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
     sanitized = _sanitize_topic(device_name)
     state_topic = f"{config['topic_prefix']}/{sanitized}/location"
     node_id = f"{config['topic_prefix']}_{sanitized}"
+    
+    # Register device in the command registry
+    _device_registry[sanitized] = {
+        "device_id": device_id,
+        "device_name": device_name,
+    }
 
     # Shared device block - groups all entities under one HA device
     device_block = {
@@ -176,20 +353,17 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "icon": "mdi:map-marker",
             },
         },
-        # Accuracy sensor
+        # Last location sensor
         {
             "component": "sensor",
-            "object_id": f"{node_id}_accuracy",
+            "object_id": f"{node_id}_last_location",
             "config": {
                 "device": device_block,
-                "name": "Accuracy",
-                "unique_id": f"{node_id}_accuracy",
+                "name": "Last Location",
+                "unique_id": f"{node_id}_last_location",
                 "state_topic": state_topic,
-                "value_template": "{{ value_json.accuracy }}",
-                "unit_of_measurement": "m",
-                "device_class": "distance",
-                "icon": "mdi:signal",
-                "entity_category": "diagnostic",
+                "value_template": "{{ value_json.last_location }}",
+                "icon": "mdi:map-marker-distance",
             },
         },
         # Last seen sensor
@@ -204,6 +378,48 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "value_template": "{{ value_json.last_seen }}",
                 "device_class": "timestamp",
                 "icon": "mdi:clock-outline",
+                "entity_category": "diagnostic",
+            },
+        },
+        # Location status sensor
+        {
+            "component": "sensor",
+            "object_id": f"{node_id}_location_status",
+            "config": {
+                "device": device_block,
+                "name": "Location status",
+                "unique_id": f"{node_id}_location_status",
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.location_status }}",
+                "icon": "mdi:signal-cellular-outline",
+            },
+        },
+        # Plus Code sensor
+        {
+            "component": "sensor",
+            "object_id": f"{node_id}_plus_code",
+            "config": {
+                "device": device_block,
+                "name": "Plus Code",
+                "unique_id": f"{node_id}_plus_code",
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.plus_code }}",
+                "icon": "mdi:map",
+            },
+        },
+        # Accuracy sensor
+        {
+            "component": "sensor",
+            "object_id": f"{node_id}_accuracy",
+            "config": {
+                "device": device_block,
+                "name": "Accuracy",
+                "unique_id": f"{node_id}_accuracy",
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.accuracy }}",
+                "unit_of_measurement": "m",
+                "device_class": "distance",
+                "icon": "mdi:signal",
                 "entity_category": "diagnostic",
             },
         },
@@ -237,6 +453,56 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "entity_category": "diagnostic",
             },
         },
+        # Discarded coarse fix sensor
+        {
+            "component": "sensor",
+            "object_id": f"{node_id}_discarded_coarse_fix",
+            "config": {
+                "device": device_block,
+                "name": "Discarded coarse fix",
+                "unique_id": f"{node_id}_discarded_coarse_fix",
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.discarded_coarse_fix }}",
+                "icon": "mdi:alert-circle-outline",
+                "entity_category": "diagnostic",
+            },
+        },
+        # Locate now button
+        {
+            "component": "button",
+            "object_id": f"{node_id}_locate_now",
+            "config": {
+                "device": device_block,
+                "name": "Locate now",
+                "unique_id": f"{node_id}_locate_now",
+                "command_topic": f"{config['topic_prefix']}/{sanitized}/locate_now",
+                "icon": "mdi:radar",
+            },
+        },
+        # Play sound button
+        {
+            "component": "button",
+            "object_id": f"{node_id}_play_sound",
+            "config": {
+                "device": device_block,
+                "name": "Play sound",
+                "unique_id": f"{node_id}_play_sound",
+                "command_topic": f"{config['topic_prefix']}/{sanitized}/play_sound",
+                "icon": "mdi:speaker",
+            },
+        },
+        # Stop sound button
+        {
+            "component": "button",
+            "object_id": f"{node_id}_stop_sound",
+            "config": {
+                "device": device_block,
+                "name": "Stop sound",
+                "unique_id": f"{node_id}_stop_sound",
+                "command_topic": f"{config['topic_prefix']}/{sanitized}/stop_sound",
+                "icon": "mdi:speaker-off",
+            },
+        },
     ]
 
     try:
@@ -249,6 +515,11 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 retain=True,
             )
             result.wait_for_publish()
+
+        # Subscribe to command topics for this device
+        client.subscribe(f"{config['topic_prefix']}/{sanitized}/locate_now")
+        client.subscribe(f"{config['topic_prefix']}/{sanitized}/play_sound")
+        client.subscribe(f"{config['topic_prefix']}/{sanitized}/stop_sound")
 
         _discovered_devices.add(device_id)
         logger.info(
@@ -265,12 +536,15 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
 def publish_location(
     device_id: str,
     device_name: str,
-    latitude: float,
-    longitude: float,
+    latitude: float | None,
+    longitude: float | None,
     accuracy: float | None = None,
     last_seen: Any = None,
     battery_level: int | None = None,
     source: str = "poll",
+    is_own_report: bool | None = None,
+    status: str | None = None,
+    status_id: int | None = None,
 ) -> bool:
     """Publish a tracker location to MQTT.
 
@@ -288,6 +562,9 @@ def publish_location(
             ISO string; default: now)
         battery_level: Battery percentage 0-100 (optional)
         source: Source of location data ("poll" or "locate")
+        is_own_report: Whether this is the device's own report (optional)
+        status: Location status string (optional)
+        status_id: Location status ID (optional)
 
     Returns:
         True if published successfully, False otherwise
@@ -301,6 +578,12 @@ def publish_location(
 
     config = _get_config()
     topic = f"{config['topic_prefix']}/{_sanitize_topic(device_name)}/location"
+    
+    # Compute additional fields
+    last_location = _format_last_location(latitude, longitude)
+    location_status = _compute_location_status(last_seen)
+    plus_code = _encode_plus_code(latitude, longitude)
+    discarded_coarse_fix = "None"  # Not available in the WebUI
 
     payload = {
         "device_id": device_id,
@@ -311,6 +594,13 @@ def publish_location(
         "last_seen": _to_isoformat(last_seen),
         "battery_level": battery_level,
         "source": source,
+        "is_own_report": is_own_report,
+        "status": status,
+        "status_id": status_id,
+        "last_location": last_location,
+        "location_status": location_status,
+        "plus_code": plus_code,
+        "discarded_coarse_fix": discarded_coarse_fix,
     }
 
     try:
@@ -337,6 +627,7 @@ def disconnect() -> None:
         _mqtt_client = None
     _configured = False
     _discovered_devices.clear()
+    _device_registry.clear()
 
 
 def publish_webui_discovery() -> bool:

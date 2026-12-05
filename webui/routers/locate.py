@@ -72,12 +72,15 @@ async def locate(request: Request, canonic_id: str, name: str = ""):
                 publish_location,
                 canonic_id,
                 display_name,
-                latest.get("latitude", 0.0),
-                latest.get("longitude", 0.0),
+                latest.get("latitude"),
+                latest.get("longitude"),
                 latest.get("accuracy"),
                 latest.get("time"),
                 latest.get("battery_level"),
                 "manual",
+                latest.get("is_own_report"),
+                latest.get("status"),
+                latest.get("status_id"),
             )
             logger.info("MQTT: Successfully published location for %s", display_name)
         except Exception as exc:

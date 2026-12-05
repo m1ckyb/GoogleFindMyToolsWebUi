@@ -246,12 +246,15 @@ async def _poll_device(canonic_id: str):
                         publish_location,
                         canonic_id,
                         google_name,
-                        latest.get("latitude", 0.0),
-                        latest.get("longitude", 0.0),
+                        latest.get("latitude"),
+                        latest.get("longitude"),
                         latest.get("accuracy"),
                         latest.get("time"),
                         latest.get("battery_level"),
                         "poll",
+                        latest.get("is_own_report"),
+                        latest.get("status"),
+                        latest.get("status_id"),
                     )
                 except Exception as exc:
                     logger.debug("MQTT publish failed for %s: %s", name, exc)
@@ -329,12 +332,15 @@ async def forward_now(canonic_id: str, index: int) -> dict | None:
                 publish_location,
                 canonic_id,
                 google_name,
-                latest.get("latitude", 0.0),
-                latest.get("longitude", 0.0),
+                latest.get("latitude"),
+                latest.get("longitude"),
                 latest.get("accuracy"),
                 latest.get("time"),
                 latest.get("battery_level"),
                 "locate",
+                latest.get("is_own_report"),
+                latest.get("status"),
+                latest.get("status_id"),
             )
         except Exception as exc:
             logger.debug("MQTT publish failed for %s: %s", name, exc)

@@ -6,6 +6,9 @@ from unittest.mock import Mock, patch
 import pytest
 
 from mqtt_publisher import (
+    _compute_location_status,
+    _encode_plus_code,
+    _format_last_location,
     _get_config,
     _sanitize_topic,
     _to_isoformat,
@@ -63,6 +66,7 @@ def test_publish_location(mock_client_class, mqtt_env):
     mqtt_publisher._mqtt_client = None
     mqtt_publisher._configured = False
     mqtt_publisher._discovered_devices.clear()
+    mqtt_publisher._device_registry.clear()
 
     success = publish_location(
         device_id="test-uuid",
@@ -79,8 +83,8 @@ def test_publish_location(mock_client_class, mqtt_env):
     mock_client.loop_start.assert_called_once()
 
     # Verify publish was called multiple times:
-    # 1x WebUI discovery + 5x device discovery + 1x location = 7 total
-    assert mock_client.publish.call_count == 7
+    # 1x WebUI discovery + 12x device discovery + 1x location = 14 total
+    assert mock_client.publish.call_count == 14
 
     # Verify the last call is the location message
     calls = mock_client.publish.call_args_list
@@ -97,15 +101,25 @@ def test_publish_location(mock_client_class, mqtt_env):
     assert payload["battery_level"] == 85
     assert payload["source"] == "poll"
     assert "last_seen" in payload
+    assert "last_location" in payload
+    assert "location_status" in payload
+    assert "plus_code" in payload
 
     # Verify discovery config was published
     discovery_topics = [c[0][0] for c in calls[:-1]]
     assert "homeassistant/device/googlefindmy_webui/config" in discovery_topics
     assert "homeassistant/device_tracker/googlefindmy_Test_Device_tracker/config" in discovery_topics
-    assert "homeassistant/sensor/googlefindmy_Test_Device_accuracy/config" in discovery_topics
+    assert "homeassistant/sensor/googlefindmy_Test_Device_last_location/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_last_seen/config" in discovery_topics
+    assert "homeassistant/sensor/googlefindmy_Test_Device_location_status/config" in discovery_topics
+    assert "homeassistant/sensor/googlefindmy_Test_Device_plus_code/config" in discovery_topics
+    assert "homeassistant/sensor/googlefindmy_Test_Device_accuracy/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_battery/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_source/config" in discovery_topics
+    assert "homeassistant/sensor/googlefindmy_Test_Device_discarded_coarse_fix/config" in discovery_topics
+    assert "homeassistant/button/googlefindmy_Test_Device_locate_now/config" in discovery_topics
+    assert "homeassistant/button/googlefindmy_Test_Device_play_sound/config" in discovery_topics
+    assert "homeassistant/button/googlefindmy_Test_Device_stop_sound/config" in discovery_topics
 
     mqtt_publisher.disconnect()
 
@@ -123,6 +137,7 @@ def test_discovery_only_happens_once(mock_client_class, mqtt_env):
     mqtt_publisher._mqtt_client = None
     mqtt_publisher._configured = False
     mqtt_publisher._discovered_devices.clear()
+    mqtt_publisher._device_registry.clear()
 
     # First publish - should include discovery
     publish_location(
@@ -142,10 +157,10 @@ def test_discovery_only_happens_once(mock_client_class, mqtt_env):
     )
     second_call_count = mock_client.publish.call_count
 
-    # First publish: 1 WebUI + 5 device discovery + 1 location = 7
+    # First publish: 1 WebUI + 12 device discovery + 1 location = 14
     # Second publish: 1 location only (discovery already done)
-    assert first_call_count == 7
-    assert second_call_count == 8  # 7 + 1 location
+    assert first_call_count == 14
+    assert second_call_count == 15  # 14 + 1 location
 
     mqtt_publisher.disconnect()
 
@@ -206,6 +221,7 @@ def test_publish_location_handles_int_timestamp(mock_client_class, mqtt_env):
     mqtt_publisher._mqtt_client = None
     mqtt_publisher._configured = False
     mqtt_publisher._discovered_devices.clear()
+    mqtt_publisher._device_registry.clear()
 
     # This is exactly the shape the WebUI's location dict has in the logs
     success = publish_location(
@@ -231,3 +247,61 @@ def test_publish_location_handles_int_timestamp(mock_client_class, mqtt_env):
     datetime.fromisoformat(payload["last_seen"])
 
     mqtt_publisher.disconnect()
+
+
+def test_format_last_location():
+    """Test last location formatting."""
+    # Normal case
+    result = _format_last_location(37.7749, -122.4194)
+    assert result == "37.774900, -122.419400"
+    
+    # Missing coordinates
+    assert _format_last_location(None, -122.4194) == "Unknown"
+    assert _format_last_location(37.7749, None) == "Unknown"
+    assert _format_last_location(None, None) == "Unknown"
+
+
+def test_compute_location_status():
+    """Test location status computation."""
+    from datetime import timedelta
+    
+    now = datetime.now(UTC)
+    
+    # Recent (within 30 minutes)
+    recent = (now - timedelta(minutes=15)).isoformat()
+    assert _compute_location_status(recent) == "OK"
+    
+    # Stale (30 min - 24 hours)
+    stale = (now - timedelta(hours=12)).isoformat()
+    assert _compute_location_status(stale) == "STALE"
+    
+    # Old (> 24 hours)
+    old = (now - timedelta(days=2)).isoformat()
+    assert _compute_location_status(old) == "OLD"
+    
+    # Invalid
+    assert _compute_location_status("not-a-date") == "UNKNOWN"
+    assert _compute_location_status(None) == "UNKNOWN"
+    
+    # Unix timestamp
+    recent_ts = int((now - timedelta(minutes=10)).timestamp())
+    assert _compute_location_status(recent_ts) == "OK"
+
+
+def test_encode_plus_code():
+    """Test Plus Code encoding."""
+    # Valid coordinates
+    result = _encode_plus_code(37.7749, -122.4194)
+    assert isinstance(result, str)
+    assert len(result) == 8
+    assert result != "Unknown"
+    
+    # Missing coordinates
+    assert _encode_plus_code(None, -122.4194) == "Unknown"
+    assert _encode_plus_code(37.7749, None) == "Unknown"
+    assert _encode_plus_code(None, None) == "Unknown"
+    
+    # Edge cases
+    result = _encode_plus_code(0.0, 0.0)
+    assert isinstance(result, str)
+    assert len(result) == 8
