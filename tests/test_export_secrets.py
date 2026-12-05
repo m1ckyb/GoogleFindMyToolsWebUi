@@ -114,3 +114,77 @@ def test_export_warns_when_no_owner_key_versions(secrets_dir, tmp_path, capsys):
 
     assert "owner_key_versions" not in _export(tmp_path)
     assert "owner_key_versions" in capsys.readouterr().err
+
+
+def test_export_owner_key_carries_version_when_blob_matches(secrets_dir, tmp_path):
+    """owner_key must be exported as {"key": hex, "version": N} when possible.
+
+    HA's version-gap check (issue #246) requires the cached owner key to carry
+    its version. Without it, the gap check is skipped (version is None) and
+    the vault lookup for other versions never runs.
+    """
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    shared_key = bytes.fromhex("ab" * 32)
+    owner_key = bytes.fromhex("cd" * 32)
+
+    token_cache.set_cached_value("username", "owner@example.com")
+    token_cache.set_cached_value("aas_token", "aas_et/example")
+    token_cache.set_cached_value("shared_key", shared_key.hex())
+    token_cache.set_cached_value("owner_key", owner_key.hex())
+
+    # Encrypt the owner key with the shared key (version 1 blob)
+    iv = b"\x00" * 12
+    ciphertext = AESGCM(shared_key).encrypt(iv, owner_key, None)
+    wrapped_v1 = iv + ciphertext  # 12 + 32 + 16 = 60 bytes
+
+    field = {
+        "1": {
+            "version": 1,
+            "epoch": 7,
+            "domain": "finder_hw",
+            "key": wrapped_v1.hex(),
+        },
+    }
+    token_cache.set_cached_value("owner_key_versions", field)
+
+    exported = _export(tmp_path)
+
+    # owner_key should be a dict with key and version
+    assert isinstance(exported["owner_key"], dict)
+    assert exported["owner_key"]["key"] == owner_key.hex()
+    assert exported["owner_key"]["version"] == 1
+
+
+def test_export_owner_key_falls_back_to_hex_when_no_match(secrets_dir, tmp_path):
+    """When no vault blob decrypts to the flat owner_key, export plain hex."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    shared_key = bytes.fromhex("ab" * 32)
+    owner_key = bytes.fromhex("cd" * 32)
+    wrong_key = bytes.fromhex("ef" * 32)
+
+    token_cache.set_cached_value("username", "owner@example.com")
+    token_cache.set_cached_value("aas_token", "aas_et/example")
+    token_cache.set_cached_value("shared_key", shared_key.hex())
+    token_cache.set_cached_value("owner_key", owner_key.hex())
+
+    # Encrypt a DIFFERENT key (won't match the flat owner_key)
+    iv = b"\x00" * 12
+    ciphertext = AESGCM(shared_key).encrypt(iv, wrong_key, None)
+    wrapped_v1 = iv + ciphertext
+
+    field = {
+        "1": {
+            "version": 1,
+            "epoch": 7,
+            "domain": "finder_hw",
+            "key": wrapped_v1.hex(),
+        },
+    }
+    token_cache.set_cached_value("owner_key_versions", field)
+
+    exported = _export(tmp_path)
+
+    # owner_key should fall back to plain hex
+    assert exported["owner_key"] == owner_key.hex()

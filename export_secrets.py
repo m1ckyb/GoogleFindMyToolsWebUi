@@ -54,6 +54,53 @@ def _cached_owner_key_versions() -> dict:
     )
 
 
+def _owner_key_with_version(owner_key_hex: str, owner_key_versions: dict) -> dict | str:
+    """Return ``owner_key`` as ``{"key": hex, "version": N}`` if possible.
+
+    Home Assistant's gap check (issue #246) requires the cached owner key to
+    carry its version. A plain hex string has no version, so the gap check is
+    skipped and the vault lookup for other versions never runs. By exporting
+    the flat ``owner_key`` as a dict with the version, HA can detect the gap
+    and use the vault blobs in ``owner_key_versions`` to decrypt trackers on
+    other versions.
+
+    The version is determined by decrypting each ``encrypted_owner_key_vN``
+    blob with the shared key and comparing to the flat ``owner_key``. If no
+    match is found (e.g., the shared key is missing), the plain hex string
+    is returned as a fallback (the old behavior).
+    """
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    shared_key_hex = token_cache.get_cached_value("shared_key")
+    if not shared_key_hex or not owner_key_versions:
+        return owner_key_hex
+
+    try:
+        shared_key = bytes.fromhex(shared_key_hex)
+    except (ValueError, TypeError):
+        return owner_key_hex
+
+    for version_str, entry in owner_key_versions.items():
+        try:
+            version = int(version_str)
+            wrapped_blob_hex = entry.get("key")
+            if not wrapped_blob_hex:
+                continue
+            wrapped_blob = bytes.fromhex(wrapped_blob_hex)
+            # AES-GCM: 12-byte IV + ciphertext + 16-byte tag
+            if len(wrapped_blob) < 28:  # 12 IV + 16 tag minimum
+                continue
+            iv = wrapped_blob[:12]
+            ciphertext = wrapped_blob[12:]
+            decrypted = AESGCM(shared_key).decrypt(iv, ciphertext, None)
+            if decrypted.hex() == owner_key_hex:
+                return {"key": owner_key_hex, "version": version}
+        except Exception:
+            continue
+
+    return owner_key_hex
+
+
 def export_secrets(output_path: str | None = None) -> str:
     data = {}
     for name in FIELDS:
@@ -64,6 +111,10 @@ def export_secrets(output_path: str | None = None) -> str:
     owner_key_versions = _cached_owner_key_versions()
     if owner_key_versions:
         data[OWNER_KEY_VERSIONS_FIELD] = owner_key_versions
+
+    # Export owner_key with version if possible (HA gap check needs it)
+    if "owner_key" in data and isinstance(data["owner_key"], str):
+        data["owner_key"] = _owner_key_with_version(data["owner_key"], owner_key_versions)
 
     if not data.get("username") or not data.get("aas_token"):
         raise RuntimeError(
