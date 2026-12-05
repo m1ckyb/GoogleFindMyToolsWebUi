@@ -111,41 +111,6 @@ def _compute_location_status(last_seen: Any) -> str:
         return "UNKNOWN"
 
 
-def _encode_plus_code(latitude: float | None, longitude: float | None) -> str:
-    """Encode coordinates as Open Location Code (Plus Code).
-    
-    Simple implementation using the Google Plus Code algorithm.
-    Returns a short code (4+4 format) for the given coordinates.
-    """
-    if latitude is None or longitude is None:
-        return "Unknown"
-    
-    try:
-        # Normalize latitude and longitude
-        lat = max(-90, min(90, latitude))
-        lng = max(-180, min(180, longitude))
-        
-        # Plus Code alphabet
-        alphabet = "23456789CFGHJMPQRVWX"
-        
-        # Encode latitude (first 4 chars)
-        lat_code = ""
-        lat_val = lat + 90  # Shift to positive range
-        for i in range(4):
-            digit = int(lat_val * (20 ** (3 - i))) % 20
-            lat_code += alphabet[digit]
-        
-        # Encode longitude (next 4 chars)
-        lng_code = ""
-        lng_val = lng + 180  # Shift to positive range
-        for i in range(4):
-            digit = int(lng_val * (20 ** (3 - i))) % 20
-            lng_code += alphabet[digit]
-        
-        # Combine with separator
-        return f"{lat_code}{lng_code}"
-    except Exception:
-        return "Unknown"
 
 
 # Command topic handlers
@@ -457,19 +422,6 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "icon": "mdi:signal-cellular-outline",
             },
         },
-        # Plus Code sensor
-        {
-            "component": "sensor",
-            "object_id": f"{node_id}_plus_code",
-            "config": {
-                "device": device_block,
-                "name": "Plus Code",
-                "unique_id": f"{node_id}_plus_code",
-                "state_topic": state_topic,
-                "value_template": "{{ value_json.plus_code }}",
-                "icon": "mdi:map",
-            },
-        },
         # Accuracy sensor
         {
             "component": "sensor",
@@ -672,7 +624,6 @@ def publish_location(
     # Compute additional fields
     last_location = _format_last_location(latitude, longitude)
     location_status = _compute_location_status(last_seen)
-    plus_code = _encode_plus_code(latitude, longitude)
     discarded_coarse_fix = "None"  # Not available in the WebUI
 
     payload = {
@@ -689,7 +640,6 @@ def publish_location(
         "status_id": status_id,
         "last_location": last_location,
         "location_status": location_status,
-        "plus_code": plus_code,
         "discarded_coarse_fix": discarded_coarse_fix,
     }
 

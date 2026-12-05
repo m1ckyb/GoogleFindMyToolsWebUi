@@ -7,7 +7,6 @@ import pytest
 
 from mqtt_publisher import (
     _compute_location_status,
-    _encode_plus_code,
     _format_last_location,
     _get_config,
     _sanitize_topic,
@@ -103,7 +102,7 @@ def test_publish_location(mock_client_class, mqtt_env):
     assert "last_seen" in payload
     assert "last_location" in payload
     assert "location_status" in payload
-    assert "plus_code" in payload
+    assert "discarded_coarse_fix" in payload
 
     # Verify discovery config was published
     discovery_topics = [c[0][0] for c in calls[:-1]]
@@ -112,7 +111,6 @@ def test_publish_location(mock_client_class, mqtt_env):
     assert "homeassistant/sensor/googlefindmy_Test_Device_last_location/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_last_seen/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_location_status/config" in discovery_topics
-    assert "homeassistant/sensor/googlefindmy_Test_Device_plus_code/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_accuracy/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_battery/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_source/config" in discovery_topics
@@ -120,6 +118,7 @@ def test_publish_location(mock_client_class, mqtt_env):
     assert "homeassistant/button/googlefindmy_Test_Device_locate_now/config" in discovery_topics
     assert "homeassistant/button/googlefindmy_Test_Device_play_sound/config" in discovery_topics
     assert "homeassistant/button/googlefindmy_Test_Device_stop_sound/config" in discovery_topics
+    assert "homeassistant/number/googlefindmy_Test_Device_poll_interval/config" in discovery_topics
 
     mqtt_publisher.disconnect()
 
@@ -157,10 +156,10 @@ def test_discovery_only_happens_once(mock_client_class, mqtt_env):
     )
     second_call_count = mock_client.publish.call_count
 
-    # First publish: 1 WebUI + 12 device discovery + 1 location = 14
+    # First publish: 1 WebUI + 13 device discovery + 1 location = 15
     # Second publish: 1 location only (discovery already done)
-    assert first_call_count == 14
-    assert second_call_count == 15  # 14 + 1 location
+    assert first_call_count == 15
+    assert second_call_count == 16  # 15 + 1 location
 
     mqtt_publisher.disconnect()
 
@@ -286,22 +285,3 @@ def test_compute_location_status():
     # Unix timestamp
     recent_ts = int((now - timedelta(minutes=10)).timestamp())
     assert _compute_location_status(recent_ts) == "OK"
-
-
-def test_encode_plus_code():
-    """Test Plus Code encoding."""
-    # Valid coordinates
-    result = _encode_plus_code(37.7749, -122.4194)
-    assert isinstance(result, str)
-    assert len(result) == 8
-    assert result != "Unknown"
-    
-    # Missing coordinates
-    assert _encode_plus_code(None, -122.4194) == "Unknown"
-    assert _encode_plus_code(37.7749, None) == "Unknown"
-    assert _encode_plus_code(None, None) == "Unknown"
-    
-    # Edge cases
-    result = _encode_plus_code(0.0, 0.0)
-    assert isinstance(result, str)
-    assert len(result) == 8
