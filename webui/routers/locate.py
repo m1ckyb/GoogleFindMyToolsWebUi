@@ -1,8 +1,10 @@
+import asyncio
 import logging
 import time
 
 from fastapi import APIRouter, Request
 
+from mqtt_publisher import publish_location
 from webui import device_location_store
 from webui.deps import locate_device
 from webui.forwarders import config_store
@@ -61,6 +63,23 @@ async def locate(request: Request, canonic_id: str, name: str = ""):
     display_locations = locations
     if display_locations:
         display_locations = device_location_store.sort_newest_first(display_locations)
+
+        # MQTT publishing - publish the most recent location if we have one
+        latest = display_locations[0]
+        try:
+            await asyncio.to_thread(
+                publish_location,
+                canonic_id,
+                display_name,
+                latest.get("latitude", 0.0),
+                latest.get("longitude", 0.0),
+                latest.get("accuracy"),
+                latest.get("time"),
+                latest.get("battery_level"),
+                "manual",
+            )
+        except Exception as exc:
+            logger.debug("MQTT publish failed for %s: %s", display_name, exc)
 
     await manager.broadcast({
         "type": "locate_result",
