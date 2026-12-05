@@ -5,7 +5,9 @@
 import logging
 import os
 import platform
+import re
 import shutil
+import subprocess
 
 import undetected_chromedriver as uc
 
@@ -15,14 +17,15 @@ _VERSION_MISMATCH_SIGNATURES = ("only supports Chrome version", "session not cre
 
 
 def _version_mismatch_hint(e: Exception) -> str:
-    """undetected_chromedriver (version_main=None below) auto-fetches
-    whatever chromedriver build is newest, which can be ahead of a host's
-    actual installed Chrome - Chrome's staged rollout vs. chromedriver's
-    own release cadence. Selenium surfaces that as a "session not created:
-    This version of ChromeDriver only supports Chrome version N" error,
-    which otherwise reads like any other opaque failure in this chain.
-    Detected here so it points at the two actual ways out instead of
-    leaving the raw Selenium message to speak for itself."""
+    """undetected_chromedriver fetches the chromedriver for the newest Stable
+    Chrome, which can be ahead of the Chrome binary actually installed or
+    cached - Chrome's staged rollout (and the Docker app's cached Chrome for
+    Testing download) vs. chromedriver's own release cadence. Selenium
+    surfaces that as a "session not created: This version of ChromeDriver
+    only supports Chrome version N" error, which otherwise reads like any
+    other opaque failure in this chain. Detected here so it points at the
+    actual ways out instead of leaving the raw Selenium message to speak for
+    itself."""
     if any(sig in str(e) for sig in _VERSION_MISMATCH_SIGNATURES):
         return (" This looks like a Chrome/chromedriver version mismatch - set "
                 "GFMT_CHROME_BINARY to a specific Chrome executable, or use the "
@@ -112,6 +115,33 @@ def find_chrome():
         logger.warning("Error while searching system paths: %s", e)
     return None
 
+def _chrome_major_version(chrome_path):
+    """Chrome's major version, so undetected_chromedriver downloads the
+    chromedriver build for *that* release instead of whichever one is
+    newest.
+
+    Passing version_main=None makes undetected_chromedriver fetch the
+    chromedriver for the Chrome for Testing Stable channel at call time,
+    which can be a release ahead of the Chrome binary actually on disk - a
+    build cached by an earlier Docker sign-in, or a host Chrome that hasn't
+    taken the staged update yet. That surfaces as "session not created: This
+    version of ChromeDriver only supports Chrome version N" even though
+    Chrome was found.
+
+    Returns None when it can't be determined - Windows' chrome.exe has no
+    console for --version to print to - so callers fall back to auto."""
+    if not chrome_path or platform.system() == "Windows":
+        return None
+    try:
+        result = subprocess.run(
+            [chrome_path, "--version"], capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"(\d+)\.\d+", f"{result.stdout}\n{result.stderr}")
+    return int(match.group(1)) if match else None
+
+
 def get_options():
     chrome_options = uc.ChromeOptions()
     chrome_options.add_argument("--start-maximized")
@@ -135,51 +165,65 @@ def create_driver():
     return _last_driver
 
 
-def _create_driver():
-    try:
-        chrome_options = get_options()
-        driver = uc.Chrome(options=chrome_options, version_main=None)
-        logger.info("Installed and browser started.")
-        return driver
-    except Exception as e:
-        logger.warning("Default ChromeDriver creation failed: %s%s", e, _version_mismatch_hint(e))
-        logger.info("Trying alternative paths...")
-        chrome_path = find_chrome()
-        if chrome_path:
-            chrome_options = get_options()
-            chrome_options.binary_location = chrome_path
-            try:
-                driver = uc.Chrome(options=chrome_options, version_main=None)
-                logger.info("ChromeDriver started using %s", chrome_path)
-                return driver
-            except Exception as e:
-                logger.warning("ChromeDriver failed using path %s: %s%s", chrome_path, e, _version_mismatch_hint(e))
-        else:
-            logger.warning("No Chrome executable found in known paths.")
+def _running_in_docker():
+    return os.path.exists("/.dockerenv")
 
-        # Final fallback - try headless mode
-        logger.info("Trying headless mode as last resort...")
+
+def _create_driver():
+    chrome_path = find_chrome()
+    version_main = _chrome_major_version(chrome_path) if chrome_path else None
+    if chrome_path:
+        logger.info("Using Chrome at %s (major version %s).", chrome_path, version_main or "unknown")
+    else:
+        logger.warning("No Chrome executable found in known paths.")
+
+    # The discovered binary first - it's known to exist, and pinning
+    # version_main lines the chromedriver download up with it. Then uc's own
+    # detection (covers a Chrome find_chrome() missed), then headless with
+    # the same binary as a last resort.
+    options = get_options()
+    if chrome_path:
+        options.binary_location = chrome_path
+    headless_options = get_options()
+    if chrome_path:
+        headless_options.binary_location = chrome_path
+    headless_options.add_argument("--headless")
+
+    attempts = []
+    if chrome_path:
+        attempts.append((f"using {chrome_path}", options, version_main))
+    attempts.append(("default detection", get_options(), None))
+    attempts.append(("headless mode", headless_options, version_main))
+
+    last_error = None
+    for label, chrome_options, major in attempts:
         try:
-            chrome_options = get_options()
-            if chrome_path:
-                # Reuse the path found above - otherwise this retries the
-                # exact same auto-detection that just failed.
-                chrome_options.binary_location = chrome_path
-            chrome_options.add_argument("--headless")
-            driver = uc.Chrome(options=chrome_options, version_main=None)
-            logger.info("Started in headless mode successfully.")
+            driver = uc.Chrome(options=chrome_options, version_main=major)
+            logger.info("ChromeDriver started (%s).", label)
             return driver
         except Exception as e:
-            logger.error("Headless mode also failed: %s%s", e, _version_mismatch_hint(e))
+            last_error = e
+            logger.warning("ChromeDriver creation failed (%s): %s%s", label, e, _version_mismatch_hint(e))
 
-        raise Exception(
-            "[ChromeDriver] Failed to install ChromeDriver. A current version of Chrome was not detected on your system.\n"
-            "If you know that Chrome is installed, update Chrome to the latest version. If the script is still not working, "
-            "set the path to your Chrome executable manually inside the script, or set GFMT_CHROME_BINARY to point at it "
-            "(typical Windows locations are C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe and "
-            "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe), or use the Docker app instead (it downloads a "
-            "matched Chrome build automatically)."
+    docker_note = ""
+    if not chrome_path and _running_in_docker():
+        # The image ships no Chrome by design (the web UI provisions it on
+        # demand), so reaching here without one means the CLI was run inside
+        # the container instead of the Config page's sign-in flow.
+        docker_note = (
+            "\nThis looks like the Docker image, where Chrome is only installed on demand - sign in "
+            "from the web UI's Config page (\"Sign in with Google\") instead of running the CLI "
+            "directly inside the container."
         )
+
+    raise Exception(
+        "[ChromeDriver] Failed to install ChromeDriver. A current version of Chrome was not detected on your system.\n"
+        "If you know that Chrome is installed, update Chrome to the latest version. If the script is still not working, "
+        "set the path to your Chrome executable manually inside the script, or set GFMT_CHROME_BINARY to point at it "
+        "(typical Windows locations are C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe and "
+        "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe), or use the Docker app instead (it downloads a "
+        "matched Chrome build automatically)." + docker_note
+    ) from last_error
 
 if __name__ == '__main__':
     create_driver()

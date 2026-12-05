@@ -69,6 +69,7 @@ def test_create_driver_quits_only_the_driver_it_created_last(monkeypatch):
         raise AssertionError("create_driver must not shell out to kill processes")
 
     monkeypatch.setattr(chrome_driver, "_last_driver", None)
+    monkeypatch.setattr(chrome_driver, "find_chrome", lambda: None)
     monkeypatch.setattr(chrome_driver.uc, "Chrome", FakeDriver)
     monkeypatch.setattr(chrome_driver.os, "system", no_shell)
 
@@ -139,7 +140,7 @@ def test_find_chrome_asks_which_for_chrome_exe_on_windows(monkeypatch):
     assert "chrome.exe" in looked_up
 
 
-def test_headless_fallback_reuses_the_discovered_chrome_binary(monkeypatch):
+def test_create_driver_uses_the_discovered_binary_and_its_major_version(monkeypatch):
     calls = []
 
     class FakeDriver:
@@ -147,19 +148,53 @@ def test_headless_fallback_reuses_the_discovered_chrome_binary(monkeypatch):
             pass
 
     def fake_chrome(*a, **kw):
-        calls.append(kw["options"])
+        calls.append(kw)
         if len(calls) < 3:
             raise Exception("Message: unknown error: cannot find Chrome binary")
         return FakeDriver()
 
     monkeypatch.setattr(chrome_driver, "_last_driver", None)
     monkeypatch.setattr(chrome_driver, "find_chrome", lambda: "/some/chrome")
+    monkeypatch.setattr(chrome_driver, "_chrome_major_version", lambda path: 143)
     monkeypatch.setattr(chrome_driver.uc, "Chrome", fake_chrome)
 
     chrome_driver.create_driver()
 
-    # default attempt, retry with the discovered path, then headless - which
-    # must still point at that path rather than repeating auto-detection
-    assert calls[1].binary_location == "/some/chrome"
-    assert calls[2].binary_location == "/some/chrome"
-    assert "--headless" in calls[2].arguments
+    # The discovered binary is tried first, with version_main pinned to its
+    # own major - version_main=None would download the newest chromedriver,
+    # which can be a release ahead of Chrome for Testing in the Docker image.
+    assert calls[0]["options"].binary_location == "/some/chrome"
+    assert calls[0]["version_main"] == 143
+
+    # Headless last resort still points at it, rather than repeating the
+    # auto-detection that just failed.
+    assert calls[2]["options"].binary_location == "/some/chrome"
+    assert calls[2]["version_main"] == 143
+    assert "--headless" in calls[2]["options"].arguments
+
+
+@pytest.mark.skipif(chrome_driver.platform.system() == "Windows", reason="needs a POSIX executable script")
+def test_chrome_major_version_parses_the_binary_version(tmp_path):
+    exe = tmp_path / "chrome"
+    exe.write_text("#!/bin/sh\necho 'Google Chrome 143.0.7499.169'\n")
+    exe.chmod(0o755)
+
+    assert chrome_driver._chrome_major_version(str(exe)) == 143
+
+
+def test_chrome_major_version_is_none_when_it_cannot_be_determined():
+    assert chrome_driver._chrome_major_version(None) is None
+    assert chrome_driver._chrome_major_version("/does/not/exist") is None
+
+
+def test_docker_image_without_a_chrome_binary_points_at_the_web_sign_in(monkeypatch):
+    def raise_not_found(*a, **kw):
+        raise Exception("Could not determine browser executable.")
+
+    monkeypatch.setattr(chrome_driver, "_last_driver", None)
+    monkeypatch.setattr(chrome_driver, "find_chrome", lambda: None)
+    monkeypatch.setattr(chrome_driver, "_running_in_docker", lambda: True)
+    monkeypatch.setattr(chrome_driver.uc, "Chrome", raise_not_found)
+
+    with pytest.raises(Exception, match="Sign in with Google"):
+        chrome_driver.create_driver()
