@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 # MQTT client singleton
 _mqtt_client: mqtt.Client | None = None
 _configured = False
+_discovered_devices: set[str] = set()  # Track which devices have been registered in HA
 
 
 def _get_config() -> dict[str, Any]:
@@ -92,10 +93,151 @@ def _ensure_client() -> mqtt.Client | None:
         client.loop_start()
         _mqtt_client = client
         logger.info("MQTT client connected successfully")
+        # Publish WebUI discovery on first connect
+        publish_webui_discovery()
         return client
     except Exception as exc:
         logger.error("Failed to connect to MQTT broker: %s", exc)
         return None
+
+
+def publish_discovery(device_id: str, device_name: str, force: bool = False) -> bool:
+    """Publish HA MQTT Discovery config messages for a device.
+    
+    Creates device_tracker and sensor entities in Home Assistant via MQTT
+    Discovery. Entities are grouped under one HA device per tracker.
+    
+    Args:
+        device_id: Unique device identifier (UUID)
+        device_name: Human-readable device name
+        force: If True, re-publish discovery even if already done
+        
+    Returns:
+        True if published successfully, False otherwise
+    """
+    client = _ensure_client()
+    if not client:
+        return False
+
+    # Skip if already discovered (unless forced)
+    if device_id in _discovered_devices and not force:
+        return True
+
+    config = _get_config()
+    sanitized = _sanitize_topic(device_name)
+    state_topic = f"{config['topic_prefix']}/{sanitized}/location"
+    node_id = f"{config['topic_prefix']}_{sanitized}"
+
+    # Shared device block - groups all entities under one HA device
+    device_block = {
+        "identifiers": [f"{config['topic_prefix']}_{device_id}"],
+        "name": device_name,
+        "manufacturer": "Google Find My Device",
+        "via_device": f"{config['topic_prefix']}_webui",
+    }
+
+    # Entity configs to publish
+    entities = [
+        # Device tracker (main location entity)
+        {
+            "component": "device_tracker",
+            "object_id": f"{node_id}_tracker",
+            "config": {
+                "device": device_block,
+                "name": None,  # Use device name
+                "unique_id": f"{node_id}_tracker",
+                "state_topic": state_topic,
+                "json_attributes_topic": state_topic,
+                "latitude_value_template": "{{ value_json.latitude }}",
+                "longitude_value_template": "{{ value_json.longitude }}",
+                "source_type": "gps",
+                "icon": "mdi:map-marker",
+            },
+        },
+        # Accuracy sensor
+        {
+            "component": "sensor",
+            "object_id": f"{node_id}_accuracy",
+            "config": {
+                "device": device_block,
+                "name": "Accuracy",
+                "unique_id": f"{node_id}_accuracy",
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.accuracy }}",
+                "unit_of_measurement": "m",
+                "device_class": "distance",
+                "icon": "mdi:signal",
+                "entity_category": "diagnostic",
+            },
+        },
+        # Last seen sensor
+        {
+            "component": "sensor",
+            "object_id": f"{node_id}_last_seen",
+            "config": {
+                "device": device_block,
+                "name": "Last Seen",
+                "unique_id": f"{node_id}_last_seen",
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.last_seen }}",
+                "device_class": "timestamp",
+                "icon": "mdi:clock-outline",
+                "entity_category": "diagnostic",
+            },
+        },
+        # Battery sensor
+        {
+            "component": "sensor",
+            "object_id": f"{node_id}_battery",
+            "config": {
+                "device": device_block,
+                "name": "Battery",
+                "unique_id": f"{node_id}_battery",
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.battery_level }}",
+                "unit_of_measurement": "%",
+                "device_class": "battery",
+                "icon": "mdi:battery",
+                "entity_category": "diagnostic",
+            },
+        },
+        # Source sensor
+        {
+            "component": "sensor",
+            "object_id": f"{node_id}_source",
+            "config": {
+                "device": device_block,
+                "name": "Source",
+                "unique_id": f"{node_id}_source",
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.source }}",
+                "icon": "mdi:information-outline",
+                "entity_category": "diagnostic",
+            },
+        },
+    ]
+
+    try:
+        for entity in entities:
+            config_topic = f"homeassistant/{entity['component']}/{entity['object_id']}/config"
+            result = client.publish(
+                config_topic,
+                json.dumps(entity["config"]),
+                qos=1,
+                retain=True,
+            )
+            result.wait_for_publish()
+
+        _discovered_devices.add(device_id)
+        logger.info(
+            "Published MQTT Discovery config for %s (%d entities)",
+            device_name,
+            len(entities),
+        )
+        return True
+    except Exception as exc:
+        logger.error("Failed to publish MQTT Discovery for %s: %s", device_name, exc)
+        return False
 
 
 def publish_location(
@@ -109,6 +251,10 @@ def publish_location(
     source: str = "poll",
 ) -> bool:
     """Publish a tracker location to MQTT.
+
+    On the first publish for a device, also publishes HA MQTT Discovery config
+    so Home Assistant automatically creates the device_tracker and sensor
+    entities. Subsequent publishes only send the state update.
 
     Args:
         device_id: Unique device identifier (UUID)
@@ -126,6 +272,9 @@ def publish_location(
     client = _ensure_client()
     if not client:
         return False
+
+    # Auto-publish discovery config on first publish for this device
+    publish_discovery(device_id, device_name)
 
     config = _get_config()
     topic = f"{config['topic_prefix']}/{_sanitize_topic(device_name)}/location"
@@ -163,3 +312,68 @@ def disconnect() -> None:
             logger.debug("Error during MQTT disconnect: %s", exc)
         _mqtt_client = None
     _configured = False
+    _discovered_devices.clear()
+
+
+def publish_webui_discovery() -> bool:
+    """Publish HA MQTT Discovery config for the WebUI itself.
+    
+    Creates a parent device in HA that all trackers link to via via_device.
+    Should be called once on startup.
+    
+    Returns:
+        True if published successfully, False otherwise
+    """
+    client = _ensure_client()
+    if not client:
+        return False
+
+    config = _get_config()
+    node_id = f"{config['topic_prefix']}_webui"
+
+    # Get WebUI version if available
+    webui_version = os.getenv("WEBUI_VERSION", "dev")
+
+    device_config = {
+        "identifiers": [node_id],
+        "name": "Google Find My Tools WebUI",
+        "manufacturer": "Google Find My Tools",
+        "model": "WebUI",
+        "sw_version": webui_version,
+        "configuration_url": f"http://{os.getenv('HOST', 'localhost')}:{os.getenv('PORT', '8080')}",
+    }
+
+    try:
+        config_topic = f"homeassistant/device/{node_id}/config"
+        result = client.publish(
+            config_topic,
+            json.dumps(device_config),
+            qos=1,
+            retain=True,
+        )
+        result.wait_for_publish()
+        logger.info("Published MQTT Discovery config for WebUI")
+        return True
+    except Exception as exc:
+        logger.error("Failed to publish MQTT Discovery for WebUI: %s", exc)
+        return False
+
+
+def rediscover_all_devices(device_ids: list[str], device_names: dict[str, str]) -> int:
+    """Force re-publish discovery configs for multiple devices.
+    
+    Useful after HA restart or when entities need to be re-registered.
+    
+    Args:
+        device_ids: List of device IDs to rediscover
+        device_names: Dict mapping device_id -> device_name
+        
+    Returns:
+        Number of devices successfully rediscovered
+    """
+    count = 0
+    for device_id in device_ids:
+        device_name = device_names.get(device_id)
+        if device_name and publish_discovery(device_id, device_name, force=True):
+            count += 1
+    return count

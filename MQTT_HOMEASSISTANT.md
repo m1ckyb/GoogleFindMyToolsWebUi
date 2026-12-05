@@ -1,155 +1,153 @@
 # MQTT Integration with Home Assistant
 
-Instead of using the complex GoogleFindMy Home Assistant integration, you can use MQTT to publish tracker locations directly from the WebUI to Home Assistant.
+The WebUI can automatically publish tracker locations to Home Assistant via MQTT with **zero manual configuration** thanks to MQTT Discovery.
 
 ## Why MQTT?
 
+- **Zero Configuration**: Devices appear in HA automatically via MQTT Discovery
 - **Simpler**: No custom integration to install or maintain
 - **Reliable**: Uses standard MQTT protocol with QoS 1 delivery
 - **Flexible**: Easy to configure sensors, automations, and device trackers in HA
 - **Decoupled**: WebUI handles all the Google API complexity
 
-## Setup
+## Quick Start
 
-### 1. Install MQTT Broker
-
-If you don't have an MQTT broker, install Mosquitto:
+### 1. Install MQTT Broker (if needed)
 
 ```bash
 # Using Docker
 docker run -d --name=mosquitto \
   -p 1883:1883 \
-  -p 9001:9001 \
   -v mosquitto_data:/mosquitto/data \
   -v mosquitto_config:/mosquitto/config \
   eclipse-mosquitto:2
-
-# Or using apt (Debian/Ubuntu)
-sudo apt install mosquitto mosquitto-clients
 ```
 
 Or use the **Mosquitto broker** add-on in Home Assistant.
 
-### 2. Configure WebUI MQTT Settings
+### 2. Configure WebUI
 
-Set environment variables in your WebUI's `.env` file:
+Add to your `.env` file:
 
 ```bash
-# MQTT broker connection
-MQTT_HOST=192.168.1.100          # Your HA server IP
+MQTT_HOST=homeassistant.local    # Your HA or broker IP
 MQTT_PORT=1883                    # Default MQTT port
-MQTT_USERNAME=homeassistant       # Optional: your MQTT username
-MQTT_PASSWORD=yourpassword        # Optional: your MQTT password
-MQTT_TOPIC_PREFIX=googlefindmy    # Optional: topic prefix (default: googlefindmy)
+MQTT_USERNAME=homeassistant       # Optional
+MQTT_PASSWORD=yourpassword        # Optional
 ```
 
-Restart the WebUI after setting these variables.
+### 3. Configure Home Assistant
 
-### 3. Configure Home Assistant MQTT
-
-Add to your `configuration.yaml`:
+Add to `configuration.yaml`:
 
 ```yaml
 mqtt:
-  broker: localhost  # or your MQTT broker IP
+  broker: localhost  # or your broker IP
   port: 1883
   username: homeassistant
   password: yourpassword
 ```
 
-Restart Home Assistant.
+### 4. Restart Both Services
 
-### 4. Create MQTT Sensors
-
-Add MQTT sensors to your `configuration.yaml` (or `packages/` directory):
-
-```yaml
-# Example: Track Michael's Wallet
-mqtt:
-  sensor:
-    - name: "Michael's Wallet Location"
-      state_topic: "googlefindmy/Michael_s_Wallet/location"
-      value_template: "{{ value_json.latitude }},{{ value_json.longitude }}"
-      json_attributes_topic: "googlefindmy/Michael_s_Wallet/location"
-      json_attributes_template: >
-        {
-          "accuracy": "{{ value_json.accuracy }}",
-          "battery_level": "{{ value_json.battery_level }}",
-          "last_seen": "{{ value_json.last_seen }}",
-          "source": "{{ value_json.source }}"
-        }
-      unit_of_measurement: "°"
-      icon: mdi:map-marker
-
-    - name: "Michael's Wallet Battery"
-      state_topic: "googlefindmy/Michael_s_Wallet/location"
-      value_template: "{{ value_json.battery_level }}"
-      unit_of_measurement: "%"
-      icon: mdi:battery
+```bash
+docker-compose restart  # WebUI
+# Then restart Home Assistant
 ```
 
-### 5. Create Device Tracker (Optional)
+### 5. That's It!
 
-For location-based automations, create a device tracker:
+After the first location update (poll or locate), devices will **automatically appear** in Home Assistant:
 
-```yaml
-# configuration.yaml
-device_tracker:
-  - platform: mqtt
-    devices:
-      michael_wallet: "googlefindmy/Michael_s_Wallet/location"
-    payload_home: "home"
-    payload_not_home: "not_home"
-    source_type: gps
+- Go to **Settings** → **Devices & Services** → **MQTT**
+- You'll see "Google Find My Tools WebUI" as a parent device
+- Each tracker appears as a child device with these entities:
+  - **Device Tracker**: For location/zone automations
+  - **Accuracy Sensor**: Location accuracy in meters
+  - **Last Seen Sensor**: Timestamp of last update
+  - **Battery Sensor**: Battery percentage (when available)
+  - **Source Sensor**: Whether update came from poll or locate
+
+## What Gets Created
+
+### WebUI Device
+
+A parent device representing the WebUI itself:
+- **Name**: Google Find My Tools WebUI
+- **Manufacturer**: Google Find My Tools
+- **Model**: WebUI
+- **Configuration URL**: Link to your WebUI
+
+### Per-Tracker Device
+
+Each Google Find My tracker gets its own device:
+- **Name**: The tracker's name (e.g., "Michael's Wallet")
+- **Manufacturer**: Google Find My Device
+- **Via Device**: Links to the WebUI parent device
+
+#### Entities Created
+
+1. **Device Tracker** (`device_tracker`)
+   - Provides GPS coordinates
+   - Can be used in zone automations
+   - Source type: GPS
+   - Icon: `mdi:map-marker`
+
+2. **Accuracy Sensor** (`sensor`)
+   - Unit: meters
+   - Device class: distance
+   - Diagnostic entity
+   - Icon: `mdi:signal`
+
+3. **Last Seen Sensor** (`sensor`)
+   - Device class: timestamp
+   - Shows when the tracker last reported
+   - Diagnostic entity
+   - Icon: `mdi:clock-outline`
+
+4. **Battery Sensor** (`sensor`)
+   - Unit: percentage
+   - Device class: battery
+   - Only populated if Google reports battery level
+   - Diagnostic entity
+   - Icon: `mdi:battery`
+
+5. **Source Sensor** (`sensor`)
+   - Shows "poll" or "locate"
+   - Indicates how the location was obtained
+   - Diagnostic entity
+   - Icon: `mdi:information-outline`
+
+## How It Works
+
+### MQTT Discovery
+
+The WebUI uses Home Assistant's [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) protocol:
+
+1. **On Startup**: WebUI publishes a discovery config for itself
+2. **On First Location**: For each tracker, publishes discovery configs
+3. **On Subsequent Locations**: Only publishes state updates (no rediscovery)
+
+Discovery messages are published to:
+```
+homeassistant/device/googlefindmy_webui/config
+homeassistant/device_tracker/googlefindmy_<device>_tracker/config
+homeassistant/sensor/googlefindmy_<device>_accuracy/config
+homeassistant/sensor/googlefindmy_<device>_last_seen/config
+homeassistant/sensor/googlefindmy_<device>_battery/config
+homeassistant/sensor/googlefindmy_<device>_source/config
 ```
 
-Or use the newer MQTT integration:
+### Topic Structure
 
-```yaml
-mqtt:
-  device_tracker:
-    - name: "Michael's Wallet"
-      state_topic: "googlefindmy/Michael_s_Wallet/location"
-      json_attributes_topic: "googlefindmy/Michael_s_Wallet/location"
-      latitude_value_template: "{{ value_json.latitude }}"
-      longitude_value_template: "{{ value_json.longitude }}"
-      source_type: gps
-      payload_home: "home"
-      payload_not_home: "not_home"
+State updates are published to:
+```
+googlefindmy/<sanitized_device_name>/location
 ```
 
-### 6. Create Zone-Based Automation
+Example: `googlefindmy/Michael_s_Wallet/location`
 
-```yaml
-automation:
-  - alias: "Michael arrived home"
-    trigger:
-      - platform: state
-        entity_id: device_tracker.michael_wallet
-        to: "home"
-    action:
-      - service: notify.mobile_app_michael_phone
-        data:
-          message: "Welcome home!"
-
-  - alias: "Michael left work"
-    trigger:
-      - platform: state
-        entity_id: device_tracker.michael_wallet
-        from: "work"
-    action:
-      - service: notify.mobile_app_michael_phone
-        data:
-          message: "Leaving work at {{ now().strftime('%H:%M') }}"
-```
-
-## MQTT Message Format
-
-Each tracker publishes to: `{topic_prefix}/{device_name}/location`
-
-Example topic: `googlefindmy/Michael_s_Wallet/location`
-
-Payload (JSON):
+Payload format:
 ```json
 {
   "device_id": "6b0f41b7-0000-2ef9-ac1c-089e082ea830",
@@ -163,109 +161,224 @@ Payload (JSON):
 }
 ```
 
-Fields:
-- `device_id`: Unique device UUID
-- `device_name`: Human-readable device name (sanitized for MQTT topic)
-- `latitude`: Decimal degrees
-- `longitude`: Decimal degrees
-- `accuracy`: Location accuracy in meters (may be null)
-- `last_seen`: ISO 8601 timestamp of last sighting
-- `battery_level`: Battery percentage 0-100 (may be null)
-- `source`: "poll" (scheduled) or "locate" (manual)
+## Example Automations
 
-## Topic Naming
+### Notify When Device Leaves Home
 
-Device names are sanitized for MQTT topics:
-- Spaces → underscores
-- Special characters → underscores
-- Example: "Michael's Wallet" → `Michael_s_Wallet`
+```yaml
+automation:
+  - alias: "Michael Left Home"
+    trigger:
+      - platform: state
+        entity_id: device_tracker.michael_s_wallet
+        from: "home"
+        to: "not_home"
+    action:
+      - service: notify.mobile_app_michael_phone
+        data:
+          message: "Michael's wallet left home!"
+```
 
-Full topic: `googlefindmy/Michael_s_Wallet/location`
+### Low Battery Alert
+
+```yaml
+automation:
+  - alias: "Tracker Battery Low"
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.michael_s_wallet_battery
+        below: 20
+    action:
+      - service: notify.mobile_app_michael_phone
+        data:
+          message: "Michael's wallet battery is below 20%"
+```
+
+### Poor Location Accuracy Warning
+
+```yaml
+automation:
+  - alias: "Poor Location Accuracy"
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.michael_s_wallet_accuracy
+        above: 100
+    action:
+      - service: notify.mobile_app_michael_phone
+        data:
+          message: "Michael's wallet location accuracy is poor (>100m)"
+```
+
+### Track Last Update Time
+
+```yaml
+sensor:
+  - platform: template
+    sensors:
+      michael_wallet_last_update:
+        friendly_name: "Michael's Wallet Last Update"
+        value_template: >
+          {{ relative_time(state_attr('sensor.michael_s_wallet_last_seen', 'timestamp')) }}
+        icon_template: mdi:clock-outline
+```
+
+## Manual Configuration (Alternative)
+
+If you prefer manual configuration instead of auto-discovery:
+
+### Disable Discovery
+
+The WebUI always publishes discovery configs. To use manual configuration, simply ignore the auto-created entities in HA and create your own:
+
+### Manual MQTT Sensors
+
+```yaml
+mqtt:
+  sensor:
+    - name: "Michael's Wallet Location"
+      state_topic: "googlefindmy/Michael_s_Wallet/location"
+      value_template: "{{ value_json.latitude }},{{ value_json.longitude }}"
+      json_attributes_topic: "googlefindmy/Michael_s_Wallet/location"
+      unit_of_measurement: "°"
+      icon: mdi:map-marker
+
+    - name: "Michael's Wallet Battery"
+      state_topic: "googlefindmy/Michael_s_Wallet/location"
+      value_template: "{{ value_json.battery_level }}"
+      unit_of_measurement: "%"
+      device_class: battery
+      icon: mdi:battery
+```
 
 ## Troubleshooting
 
-### WebUI Not Publishing
+### Devices Not Appearing
 
-Check the WebUI logs:
-```bash
-docker logs gfmt-webui | grep -i mqtt
-```
-
-You should see:
-```
-INFO mqtt_publisher: Connecting to MQTT broker 192.168.1.100:1883 as user 'homeassistant'
-INFO mqtt_publisher: MQTT client connected successfully
-DEBUG mqtt_publisher: Published location for Michael's Wallet to googlefindmy/Michael_s_Wallet/location
-```
-
-### Home Assistant Not Receiving
-
-1. Verify MQTT is configured in HA:
+1. **Check WebUI logs**:
    ```bash
-   mosquitto_sub -h localhost -u homeassistant -P yourpassword -v -t '#'
+   docker-compose logs | grep -i mqtt
+   ```
+   Look for:
+   - "MQTT client connected successfully"
+   - "Published MQTT Discovery config for WebUI"
+   - "Published MQTT Discovery config for <device_name>"
+
+2. **Verify MQTT broker is accessible**:
+   ```bash
+   mosquitto_sub -h homeassistant.local -u homeassistant -P password -v -t '#'
    ```
 
-2. Check HA logs for MQTT connection errors
+3. **Check HA MQTT integration**:
+   - Go to Settings → Devices & Services → MQTT
+   - Verify the integration is loaded
+   - Check for errors in the integration
 
-3. Verify the topic name matches exactly (case-sensitive)
+4. **Verify discovery topics**:
+   ```bash
+   mosquitto_sub -h homeassistant.local -u homeassistant -P password -v -t 'homeassistant/#'
+   ```
+   You should see config messages for each device.
 
-### Testing Manually
+### Location Updates Not Appearing
 
-Test publishing from the command line:
+1. **Check state topics**:
+   ```bash
+   mosquitto_sub -h homeassistant.local -u homeassistant -P password -v -t 'googlefindmy/+/location'
+   ```
+
+2. **Verify WebUI is publishing**:
+   Check logs for "Published location for <device_name>"
+
+3. **Check HA MQTT sensor state**:
+   In Developer Tools → States, search for your sensor entities
+
+### Entities Showing as Unavailable
+
+1. **Check MQTT connection**: WebUI must be connected to the broker
+2. **Verify retained messages**: Discovery configs use retain=True
+3. **Check entity unique IDs**: Must not conflict with existing entities
+
+### Multiple Devices with Same Name
+
+If you have devices with the same name in different Google accounts, they'll conflict. Use different `MQTT_TOPIC_PREFIX` values:
+
 ```bash
-mosquitto_pub -h localhost -u homeassistant -P yourpassword \
-  -t "googlefindmy/test/location" \
-  -m '{"device_id":"test","device_name":"test","latitude":37.7749,"longitude":-122.4194}'
+# Account 1
+MQTT_TOPIC_PREFIX=googlefindmy_account1
+
+# Account 2
+MQTT_TOPIC_PREFIX=googlefindmy_account2
 ```
 
-## Advanced: Multiple Trackers
+## Advanced Configuration
 
-Each tracker automatically gets its own topic. No additional configuration needed.
+### Custom Topic Prefix
 
-Example topics:
-- `googlefindmy/Michael_s_Wallet/location`
-- `googlefindmy/Michael_s_Keys/location`
-- `googlefindmy/Test_Tag_1/location`
-- `googlefindmy/Pixel_11_Pro_XL/location`
-
-## Advanced: Home Assistant Templates
-
-### Show Last Update Time
-
-```yaml
-sensor:
-  - name: "Michael's Wallet Last Update"
-    state: >
-      {{ state_attr('sensor.michael_s_wallet_location', 'last_seen') | as_datetime | relative_time }}
-    icon: mdi:clock
+```bash
+MQTT_TOPIC_PREFIX=my_findmy
 ```
 
-### Distance from Home
+Devices will appear as `my_findmy_Michael_s_Wallet` instead of `googlefindmy_Michael_s_Wallet`.
 
-```yaml
-sensor:
-  - name: "Michael's Wallet Distance from Home"
-    unit_of_measurement: "km"
-    state: >
-      {% set home_lat = 37.7749 %}
-      {% set home_lon = -122.4194 %}
-      {% set device_lat = state_attr('sensor.michael_s_wallet_location', 'latitude') | float %}
-      {% set device_lon = state_attr('sensor.michael_s_wallet_location', 'longitude') | float %}
-      {{ ((home_lat - device_lat) ** 2 + (home_lon - device_lon) ** 2) ** 0.5 * 111 | round(2) }}
-    icon: mdi:map-marker-distance
+### MQTT Over TLS
+
+For secure connections, configure your MQTT broker with TLS and use:
+
+```bash
+MQTT_HOST=homeassistant.local
+MQTT_PORT=8883  # TLS port
 ```
 
-## Integration with Traccar
+### QoS Settings
 
-If you're also using Traccar, you can use both:
-- **Traccar**: For location history, geofencing, and Traccar-specific features
-- **MQTT**: For direct HA integration without Traccar overhead
+The WebUI uses QoS 1 for all messages (at least once delivery). This ensures messages are not lost but may be delivered multiple times.
 
-Or use MQTT exclusively and skip Traccar entirely for a simpler setup.
+### Retained Messages
 
-## Performance Notes
+All messages use `retain=True`:
+- Discovery configs: Persist on broker, HA sees them on restart
+- State updates: Last known location is always available
 
-- MQTT publishing happens on every poll/locate (non-blocking)
-- Messages are QoS 1 with retain flag for last-known location
-- No additional overhead compared to HTTP forwarding
-- Works even if some HTTP endpoints fail
+## Security Notes
+
+- MQTT credentials are stored in `.env` (never committed to git)
+- Use a dedicated MQTT user with limited permissions
+- Consider using TLS/SSL for MQTT connections
+- Discovery configs are retained on the broker (delete manually if needed)
+- The WebUI does not store MQTT credentials in the database
+
+## Integration with Other Services
+
+### Use Both MQTT and HTTP Forwarding
+
+You can use MQTT for HA and HTTP forwarding for other services (Traccar, etc.) simultaneously. They're independent.
+
+### Combine with Traccar
+
+If you're also using Traccar:
+- Use MQTT for direct HA integration
+- Use Traccar for location history, geofencing, etc.
+- Both can receive the same location updates
+
+## Performance
+
+- Discovery messages are published once per device (cached in memory)
+- Subsequent updates only publish state changes
+- No polling overhead - WebUI pushes updates when they occur
+- Retained messages mean HA gets latest state on restart
+- QoS 1 ensures reliable delivery
+
+## Limitations
+
+- Requires MQTT broker (e.g., Mosquitto)
+- Discovery messages are retained on the broker
+- No support for MQTT over WebSocket (only TCP)
+- Battery level only available if Google Find My Device reports it
+- All devices share the same MQTT connection
+
+## Related Documentation
+
+- [Home Assistant MQTT Integration](https://www.home-assistant.io/integrations/mqtt/)
+- [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+- [Mosquitto MQTT Broker](https://mosquitto.org/)
+- [WebUI Configuration](README.md)
