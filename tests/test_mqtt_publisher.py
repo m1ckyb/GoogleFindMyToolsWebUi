@@ -124,8 +124,8 @@ def test_publish_location(mock_client_class, mqtt_env):
 
 
 @patch("mqtt_publisher.mqtt.Client")
-def test_discovery_only_happens_once(mock_client_class, mqtt_env):
-    """Test that discovery is only published once per device."""
+def test_discovery_always_forced(mock_client_class, mqtt_env):
+    """Test that discovery is always forced on every publish to handle device deletion."""
     mock_client = Mock()
     mock_client_class.return_value = mock_client
     mock_result = Mock()
@@ -147,7 +147,7 @@ def test_discovery_only_happens_once(mock_client_class, mqtt_env):
     )
     first_call_count = mock_client.publish.call_count
 
-    # Second publish - should NOT include discovery again
+    # Second publish - should ALSO include discovery (force=True)
     publish_location(
         device_id="test-uuid",
         device_name="Test Device",
@@ -156,10 +156,10 @@ def test_discovery_only_happens_once(mock_client_class, mqtt_env):
     )
     second_call_count = mock_client.publish.call_count
 
-    # First publish: 1 WebUI + 13 device discovery + 1 location = 15
-    # Second publish: 1 location only (discovery already done)
-    assert first_call_count == 15
-    assert second_call_count == 16  # 15 + 1 location
+    # First publish: 1 WebUI + 12 device discovery + 1 location = 14
+    # Second publish: 12 device discovery + 1 location = 13 (WebUI already discovered)
+    assert first_call_count == 14
+    assert second_call_count == 27  # 14 + 13 (WebUI discovery only happens once)
 
     mqtt_publisher.disconnect()
 

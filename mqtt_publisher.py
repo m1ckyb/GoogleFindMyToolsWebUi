@@ -156,9 +156,14 @@ def _handle_poll_interval(device_id: str, device_name: str, interval: int) -> No
         # Get current device config
         device_cfg = config_store.get_device_config(device_id)
         
+        # Create config if it doesn't exist
         if not device_cfg:
-            logger.error("MQTT command: device %s not found", device_id)
-            return
+            logger.info("MQTT command: creating config for device %s", device_id)
+            device_cfg = {
+                "display_name": device_name,
+                "endpoints": [],
+                "mqtt": {}
+            }
         
         # Update MQTT polling interval
         if "mqtt" not in device_cfg:
@@ -556,12 +561,15 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
         client.subscribe(f"{config['topic_prefix']}/{sanitized}/poll_interval/set")
 
         # Publish current poll_interval state
-        from webui.forwarders import config_store
-        device_cfg = config_store.get_device_config(device_id)
-        if device_cfg and "mqtt" in device_cfg:
-            current_interval = device_cfg["mqtt"].get("polling_interval", 300)
-            poll_topic = f"{config['topic_prefix']}/{sanitized}/poll_interval"
-            client.publish(poll_topic, str(current_interval), qos=1, retain=True)
+        try:
+            from webui.forwarders import config_store
+            device_cfg = config_store.get_device_config(device_id)
+            if device_cfg and "mqtt" in device_cfg:
+                current_interval = device_cfg["mqtt"].get("polling_interval", 300)
+                poll_topic = f"{config['topic_prefix']}/{sanitized}/poll_interval"
+                client.publish(poll_topic, str(current_interval), qos=1, retain=True)
+        except Exception as exc:
+            logger.debug("Could not publish poll_interval state: %s", exc)
 
         _discovered_devices.add(device_id)
         logger.info(
