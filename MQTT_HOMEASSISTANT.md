@@ -80,43 +80,25 @@ A parent device representing the WebUI itself:
 
 ### Per-Tracker Device
 
-Each Google Find My tracker gets its own device:
-- **Name**: The tracker's name (e.g., "Michael's Wallet")
-- **Manufacturer**: Google Find My Device
-- **Via Device**: Links to the WebUI parent device
+Each Google Find My tracker gets its own device with the same sensors as the custom integration:
 
-#### Entities Created
+**Sensors:**
+- **Last Location**: Human-readable coordinates (e.g., "-34.429333, 150.888143")
+- **Last Seen**: Timestamp of last location report (device class: timestamp)
+- **Location status**: OK (within 30 min), STALE (30 min - 24 hrs), OLD (> 24 hrs)
+- **Plus Code**: Open Location Code for the coordinates
+- **Accuracy**: Location accuracy in meters
+- **Battery**: Battery percentage (if available)
+- **Source**: Whether update came from "poll", "locate", or "manual"
+- **Discarded coarse fix**: Diagnostic info (always "None" in WebUI)
 
-1. **Device Tracker** (`device_tracker`)
-   - Provides GPS coordinates
-   - Can be used in zone automations
-   - Source type: GPS
-   - Icon: `mdi:map-marker`
+**Buttons:**
+- **Locate now**: Trigger an immediate location request
+- **Play sound**: Make the tracker play a sound
+- **Stop sound**: Stop the tracker from playing a sound
 
-2. **Accuracy Sensor** (`sensor`)
-   - Unit: meters
-   - Device class: distance
-   - Diagnostic entity
-   - Icon: `mdi:signal`
-
-3. **Last Seen Sensor** (`sensor`)
-   - Device class: timestamp
-   - Shows when the tracker last reported
-   - Diagnostic entity
-   - Icon: `mdi:clock-outline`
-
-4. **Battery Sensor** (`sensor`)
-   - Unit: percentage
-   - Device class: battery
-   - Only populated if Google reports battery level
-   - Diagnostic entity
-   - Icon: `mdi:battery`
-
-5. **Source Sensor** (`sensor`)
-   - Shows "poll" or "locate"
-   - Indicates how the location was obtained
-   - Diagnostic entity
-   - Icon: `mdi:information-outline`
+**Device Tracker:**
+- GPS coordinates for use in automations, zones, and maps
 
 ## How It Works
 
@@ -152,14 +134,32 @@ Payload format:
 {
   "device_id": "6b0f41b7-0000-2ef9-ac1c-089e082ea830",
   "device_name": "Michael's Wallet",
-  "latitude": 37.7749,
-  "longitude": -122.4194,
-  "accuracy": 10.0,
-  "last_seen": "2026-12-05T12:34:56Z",
-  "battery_level": 85,
-  "source": "poll"
+  "latitude": -34.4293329,
+  "longitude": 150.8881427,
+  "accuracy": 32.16,
+  "last_seen": "2026-12-05T13:56:32+00:00",
+  "battery_level": null,
+  "source": "poll",
+  "is_own_report": true,
+  "status": "LAST_KNOWN",
+  "status_id": 1,
+  "last_location": "-34.429333, 150.888143",
+  "location_status": "OK",
+  "plus_code": "RVRJ8V6Q",
+  "discarded_coarse_fix": "None"
 }
 ```
+
+### Command Topics
+
+Button presses from Home Assistant are sent to command topics:
+```
+googlefindmy/<sanitized_device_name>/locate_now
+googlefindmy/<sanitized_device_name>/play_sound
+googlefindmy/<sanitized_device_name>/stop_sound
+```
+
+The WebUI subscribes to these topics and executes the corresponding actions when messages are received.
 
 ## Example Automations
 
