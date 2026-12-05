@@ -223,12 +223,26 @@ def _on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> No
                 
                 try:
                     interval = int(msg.payload.decode())
-                    # Handle poll_interval asynchronously since it needs to start the poller
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        asyncio.create_task(_handle_poll_interval(device_id, device_name, interval))
-                    else:
-                        loop.run_until_complete(_handle_poll_interval(device_id, device_name, interval))
+                    # poll_interval is async, schedule it on the main event loop
+                    try:
+                        main_loop = asyncio.get_event_loop()
+                        if not main_loop.is_running():
+                            try:
+                                main_loop = asyncio.get_running_loop()
+                            except RuntimeError:
+                                main_loop = asyncio.get_event_loop_policy().get_event_loop()
+                        
+                        if main_loop.is_running():
+                            asyncio.run_coroutine_threadsafe(
+                                _handle_poll_interval(device_id, device_name, interval),
+                                main_loop
+                            )
+                        else:
+                            main_loop.run_until_complete(
+                                _handle_poll_interval(device_id, device_name, interval)
+                            )
+                    except Exception as loop_err:
+                        logger.error("Failed to schedule poll_interval: %s", loop_err)
                 except ValueError:
                     logger.error("MQTT command: invalid poll_interval value: %s", msg.payload)
             return
@@ -245,11 +259,34 @@ def _on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> No
         # Handle the command
         if command == "locate_now":
             # locate_device is async, so we need to run it in the event loop
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.create_task(_handle_locate_now(device_id, device_name))
-            else:
-                loop.run_until_complete(_handle_locate_now(device_id, device_name))
+            try:
+                # Get the main thread's event loop (FastAPI's loop)
+                main_loop = None
+                import threading
+                for thread in threading.enumerate():
+                    if thread.name == "MainThread":
+                        break
+                
+                # Try to get the running loop, or get the main thread's loop
+                try:
+                    main_loop = asyncio.get_event_loop()
+                    if not main_loop.is_running():
+                        # If main loop isn't running, try to get it from the main thread
+                        main_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    # No loop in this thread, get it from the main thread
+                    main_loop = asyncio.get_event_loop_policy().get_event_loop()
+                
+                # Schedule the coroutine on the main event loop
+                if main_loop.is_running():
+                    asyncio.run_coroutine_threadsafe(
+                        _handle_locate_now(device_id, device_name), 
+                        main_loop
+                    )
+                else:
+                    main_loop.run_until_complete(_handle_locate_now(device_id, device_name))
+            except Exception as loop_err:
+                logger.error("Failed to schedule locate_now: %s", loop_err)
         elif command == "play_sound":
             _handle_play_sound(device_id, device_name)
         elif command == "stop_sound":
