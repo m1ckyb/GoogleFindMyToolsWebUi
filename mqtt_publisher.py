@@ -616,7 +616,8 @@ def publish_location(
         return False
 
     # Auto-publish discovery config on first publish for this device
-    publish_discovery(device_id, device_name)
+    # Always force rediscovery to ensure Home Assistant has the latest config
+    publish_discovery(device_id, device_name, force=True)
 
     config = _get_config()
     topic = f"{config['topic_prefix']}/{_sanitize_topic(device_name)}/location"
