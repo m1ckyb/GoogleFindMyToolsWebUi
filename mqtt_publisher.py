@@ -224,25 +224,13 @@ def _on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> No
                 try:
                     interval = int(msg.payload.decode())
                     # poll_interval is async, schedule it on the main event loop
-                    try:
-                        main_loop = asyncio.get_event_loop()
-                        if not main_loop.is_running():
-                            try:
-                                main_loop = asyncio.get_running_loop()
-                            except RuntimeError:
-                                main_loop = asyncio.get_event_loop_policy().get_event_loop()
-                        
-                        if main_loop.is_running():
-                            asyncio.run_coroutine_threadsafe(
-                                _handle_poll_interval(device_id, device_name, interval),
-                                main_loop
-                            )
-                        else:
-                            main_loop.run_until_complete(
-                                _handle_poll_interval(device_id, device_name, interval)
-                            )
-                    except Exception as loop_err:
-                        logger.error("Failed to schedule poll_interval: %s", loop_err)
+                    if _main_loop is not None and _main_loop.is_running():
+                        asyncio.run_coroutine_threadsafe(
+                            _handle_poll_interval(device_id, device_name, interval),
+                            _main_loop
+                        )
+                    else:
+                        logger.error("Cannot schedule poll_interval: no main event loop available")
                 except ValueError:
                     logger.error("MQTT command: invalid poll_interval value: %s", msg.payload)
             return
@@ -260,31 +248,14 @@ def _on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> No
         if command == "locate_now":
             # locate_device is async, so we need to run it in the event loop
             try:
-                # Get the main thread's event loop (FastAPI's loop)
-                main_loop = None
-                import threading
-                for thread in threading.enumerate():
-                    if thread.name == "MainThread":
-                        break
-                
-                # Try to get the running loop, or get the main thread's loop
-                try:
-                    main_loop = asyncio.get_event_loop()
-                    if not main_loop.is_running():
-                        # If main loop isn't running, try to get it from the main thread
-                        main_loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    # No loop in this thread, get it from the main thread
-                    main_loop = asyncio.get_event_loop_policy().get_event_loop()
-                
                 # Schedule the coroutine on the main event loop
-                if main_loop.is_running():
+                if _main_loop is not None and _main_loop.is_running():
                     asyncio.run_coroutine_threadsafe(
                         _handle_locate_now(device_id, device_name), 
-                        main_loop
+                        _main_loop
                     )
                 else:
-                    main_loop.run_until_complete(_handle_locate_now(device_id, device_name))
+                    logger.error("Cannot schedule locate_now: no main event loop available")
             except Exception as loop_err:
                 logger.error("Failed to schedule locate_now: %s", loop_err)
         elif command == "play_sound":
@@ -302,6 +273,7 @@ _mqtt_client: mqtt.Client | None = None
 _configured = False
 _discovered_devices: set[str] = set()  # Track which devices have been registered in HA
 _device_registry: dict[str, dict[str, str]] = {}  # sanitized_name -> {device_id, device_name}
+_main_loop = None  # Store reference to main event loop for cross-thread scheduling
 
 
 def _get_config() -> dict[str, Any]:
@@ -329,28 +301,38 @@ def _sanitize_topic(device_name: str) -> str:
 
 def _ensure_client() -> mqtt.Client | None:
     """Initialize and connect the MQTT client if configured."""
-    global _mqtt_client, _configured
-
+    global _mqtt_client, _configured, _main_loop
+    
     if _configured:
         return _mqtt_client
-
+    
     _configured = True
     config = _get_config()
     if not config:
         logger.debug("MQTT disabled (MQTT_HOST not set)")
         return None
-
+    
+    # Capture the event loop reference if we're in the main thread
+    # This allows us to schedule async tasks from MQTT callbacks
+    try:
+        import asyncio
+        _main_loop = asyncio.get_event_loop()
+        if not _main_loop.is_running():
+            _main_loop = None
+    except Exception:
+        _main_loop = None
+    
     logger.info(
         "Connecting to MQTT broker %s:%s as user '%s'",
         config["host"],
         config["port"],
         config["username"] or "(anonymous)",
     )
-
+    
     client = mqtt.Client(protocol=mqtt.MQTTv311)
     if config["username"]:
         client.username_pw_set(config["username"], config["password"])
-
+    
     try:
         client.connect(config["host"], config["port"], keepalive=60)
         client.loop_start()
