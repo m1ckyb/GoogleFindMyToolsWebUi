@@ -61,12 +61,12 @@ After the first location update (poll or locate), devices will **automatically a
 
 - Go to **Settings** → **Devices & Services** → **MQTT**
 - You'll see "Google Find My Tools WebUI" as a parent device
-- Each tracker appears as a child device with these entities:
+- Each tracker appears as a child device with:
   - **Device Tracker**: For location/zone automations
-  - **Accuracy Sensor**: Location accuracy in meters
-  - **Last Seen Sensor**: Timestamp of last update
-  - **Battery Sensor**: Battery percentage (when available)
-  - **Source Sensor**: Whether update came from poll or locate
+  - **8 Sensors**: Last Location, Last Seen, Location Status, Plus Code, Accuracy, Battery, Source, Discarded Coarse Fix
+  - **3 Buttons**: Locate Now, Play Sound, Stop Sound
+
+This matches the functionality of the custom Google Find My integration, but uses standard MQTT auto-discovery.
 
 ## What Gets Created
 
@@ -220,6 +220,46 @@ sensor:
         value_template: >
           {{ relative_time(state_attr('sensor.michael_s_wallet_last_seen', 'timestamp')) }}
         icon_template: mdi:clock-outline
+```
+
+### Auto-Locate When Status Becomes Stale
+
+```yaml
+automation:
+  - alias: "Auto-Locate Stale Tracker"
+    trigger:
+      - platform: state
+        entity_id: sensor.michael_s_wallet_location_status
+        to: "STALE"
+    action:
+      - service: button.press
+        target:
+          entity_id: button.michael_s_wallet_locate_now
+      - service: notify.mobile_app_michael_phone
+        data:
+          message: "Michael's wallet location was stale, triggered a locate"
+```
+
+### Play Sound When Tracker Not Found
+
+```yaml
+automation:
+  - alias: "Help Find Lost Wallet"
+    trigger:
+      - platform: state
+        entity_id: input_boolean.looking_for_wallet
+        to: "on"
+    action:
+      - service: button.press
+        target:
+          entity_id: button.michael_s_wallet_play_sound
+      - delay: "00:00:30"
+      - service: button.press
+        target:
+          entity_id: button.michael_s_wallet_stop_sound
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.looking_for_wallet
 ```
 
 ## Manual Configuration (Alternative)
