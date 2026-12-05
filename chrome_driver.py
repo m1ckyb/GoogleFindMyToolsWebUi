@@ -30,31 +30,80 @@ def _version_mismatch_hint(e: Exception) -> str:
     return ""
 
 
-def find_chrome():
-    """Find Chrome executable using known paths and system commands."""
-    env_path = os.environ.get("GFMT_CHROME_BINARY")
-    if env_path and os.path.exists(env_path):
-        return env_path
+_WINDOWS_REGISTRY_KEYS = (
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+)
 
+
+def _windows_chrome_from_registry():
+    """Chrome's own installer writes its install path here, which also covers
+    non-default install locations the fixed path list below can't know about."""
+    if platform.system() != "Windows":
+        return None
+    try:
+        import winreg
+    except ImportError:  # pragma: no cover - only reachable off Windows
+        return None
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for subkey in _WINDOWS_REGISTRY_KEYS:
+            try:
+                with winreg.OpenKey(root, subkey) as key:
+                    value, _ = winreg.QueryValueEx(key, None)
+            except OSError:
+                continue
+            if value and os.path.exists(value):
+                return value
+    return None
+
+
+def _chrome_candidates():
+    """Known install paths, with environment variables expanded.
+
+    Building the per-user path from LOCALAPPDATA rather than a hardcoded
+    %USERNAME% matters on Windows: the old literal "%USERNAME%" string was
+    never expanded before os.path.exists() ran, so a per-user Chrome install
+    - the default when a normal user installs Chrome without admin rights -
+    could never match.
+    """
     possiblePaths = [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         r"C:\ProgramData\chocolatey\bin\chrome.exe",
-        r"C:\Users\%USERNAME%\AppData\Local\Google\Chrome\Application\chrome.exe",
         "/usr/bin/google-chrome",
         "/usr/local/bin/google-chrome",
         "/opt/google/chrome/chrome",
         "/snap/bin/chromium",
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     ]
+    for env_name in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        base = os.environ.get(env_name)
+        if base:
+            possiblePaths.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    return [os.path.expanduser(os.path.expandvars(path)) for path in possiblePaths]
+
+
+def find_chrome():
+    """Find Chrome executable using known paths and system commands."""
+    env_path = os.environ.get("GFMT_CHROME_BINARY")
+    if env_path:
+        env_path = os.path.expanduser(os.path.expandvars(env_path))
+    if env_path and os.path.exists(env_path):
+        return env_path
+
     # Check predefined paths
-    for path in possiblePaths:
+    for path in _chrome_candidates():
         if os.path.exists(path):
             return path
+
+    registry_path = _windows_chrome_from_registry()
+    if registry_path:
+        return registry_path
+
     # Use system command to find Chrome
     try:
         if platform.system() == "Windows":
-            chrome_path = shutil.which("chrome")
+            chrome_path = shutil.which("chrome") or shutil.which("chrome.exe")
         else:
             chrome_path = shutil.which("google-chrome") or shutil.which("chromium")
         if chrome_path:
@@ -112,6 +161,10 @@ def _create_driver():
         logger.info("Trying headless mode as last resort...")
         try:
             chrome_options = get_options()
+            if chrome_path:
+                # Reuse the path found above - otherwise this retries the
+                # exact same auto-detection that just failed.
+                chrome_options.binary_location = chrome_path
             chrome_options.add_argument("--headless")
             driver = uc.Chrome(options=chrome_options, version_main=None)
             logger.info("Started in headless mode successfully.")
@@ -123,7 +176,9 @@ def _create_driver():
             "[ChromeDriver] Failed to install ChromeDriver. A current version of Chrome was not detected on your system.\n"
             "If you know that Chrome is installed, update Chrome to the latest version. If the script is still not working, "
             "set the path to your Chrome executable manually inside the script, or set GFMT_CHROME_BINARY to point at it "
-            "directly, or use the Docker app instead (it downloads a matched Chrome build automatically)."
+            "(typical Windows locations are C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe and "
+            "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe), or use the Docker app instead (it downloads a "
+            "matched Chrome build automatically)."
         )
 
 if __name__ == '__main__':
