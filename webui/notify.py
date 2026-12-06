@@ -49,7 +49,7 @@ class _AppriseLogHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord):
         try:
-            title = f"GoogleFindMyToolsWebUi: {record.levelname}"
+            title = f"GoogleFindMyToolsWebUi+MQTT: {record.levelname}"
             body = self.format(record)
         except Exception:
             self.handleError(record)

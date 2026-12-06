@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>GoogleFindMyToolsWebUi</Name>
+  <Name>GoogleFindMyToolsWebUi+MQTT</Name>
   <Repository>ghcr.io/p6g9yhk6/googlefindmytools:latest</Repository>
   <Registry>https://github.com/P6g9YHK6/GoogleFindMyToolsWebUi/pkgs/container/googlefindmytools</Registry>
   <Network>bridge</Network>

@@ -882,14 +882,14 @@ def publish_webui_discovery() -> bool:
     device_config = {
         "device": {
             "identifiers": [node_id],
-            "name": "Google Find My Tools WebUI",
+            "name": "Google Find My Tools WebUI+MQTT",
             "manufacturer": "Google Find My Tools",
-            "model": "WebUI",
+            "model": "WebUI+MQTT",
             "sw_version": webui_version,
             "configuration_url": webui_url,
         },
         "origin": {
-            "name": "Google Find My Tools WebUI",
+            "name": "Google Find My Tools WebUI+MQTT",
             "sw_version": webui_version,
         },
         "components": {

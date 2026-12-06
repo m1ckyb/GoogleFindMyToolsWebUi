@@ -110,4 +110,4 @@ def test_emit_sends_the_formatted_record_through_apprise_in_the_background():
     handler.emit(record)
     _wait_for(lambda: fake.notifications)
 
-    assert fake.notifications == [("GoogleFindMyToolsWebUi: WARNING", "Locate failed for My Tracker: boom")]
+    assert fake.notifications == [("GoogleFindMyToolsWebUi+MQTT: WARNING", "Locate failed for My Tracker: boom")]

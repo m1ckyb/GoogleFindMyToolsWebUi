@@ -60,7 +60,7 @@ docker-compose restart  # WebUI
 After the first location update (poll or locate), devices will **automatically appear** in Home Assistant:
 
 - Go to **Settings** → **Devices & Services** → **MQTT**
-- You'll see "Google Find My Tools WebUI" as a parent device
+- You'll see "Google Find My Tools WebUI+MQTT" as a parent device
 - Each tracker appears as a child device with:
   - **Device Tracker**: For location/zone automations
   - **7 Sensors**: Last Location, Last Seen, Location Status, Accuracy, Battery, Source, Discarded Coarse Fix
@@ -74,9 +74,9 @@ This matches the functionality of the custom Google Find My integration, but use
 ### WebUI Device
 
 A parent device representing the WebUI itself:
-- **Name**: Google Find My Tools WebUI
+- **Name**: Google Find My Tools WebUI+MQTT
 - **Manufacturer**: Google Find My Tools
-- **Model**: WebUI
+- **Model**: WebUI+MQTT
 - **Configuration URL**: Link to your WebUI
 - **WebUI** (binary sensor, Diagnostic): `online` while the WebUI is connected
   to the broker, `offline` when it stops. Uses MQTT Last Will so an unexpected

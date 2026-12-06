@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="webui/static/logo.png" alt="GoogleFindMyToolsWebUi logo" width="160">
+  <img src="webui/static/logo.png" alt="GoogleFindMyToolsWebUi+MQTT logo" width="160">
 </p>
 
-# GoogleFindMyToolsWebUi
+# GoogleFindMyToolsWebUi+MQTT
 
 [![Lint and test](https://github.com/P6g9YHK6/GoogleFindMyToolsWebUi/actions/workflows/test.yml/badge.svg)](https://github.com/P6g9YHK6/GoogleFindMyToolsWebUi/actions/workflows/test.yml)
 [![Docker](https://github.com/P6g9YHK6/GoogleFindMyToolsWebUi/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/P6g9YHK6/GoogleFindMyToolsWebUi/actions/workflows/docker-publish.yml)
