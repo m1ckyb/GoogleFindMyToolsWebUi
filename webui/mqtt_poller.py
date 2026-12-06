@@ -155,7 +155,7 @@ def start_mqtt_polling(canonic_id: str) -> None:
     # Start new polling task
     task = asyncio.create_task(_poll_device(canonic_id))
     _polling_tasks[canonic_id] = task
-    logger.info("Started MQTT polling for %s", canonic_id)
+    logger.info("Started MQTT polling for %s (interval: %ds)", canonic_id, config["interval"])
 
 
 def stop_mqtt_polling(canonic_id: str) -> None:
@@ -182,13 +182,19 @@ async def start_all_enabled() -> None:
     from webui.forwarders.config_store import all_devices
     
     devices = all_devices()
+    logger.info("MQTT poller startup: found %d devices", len(devices))
     started = 0
     
     for canonic_id, device_cfg in devices.items():
         config = get_mqtt_poll_config(canonic_id)
+        display_name = device_cfg.get("display_name", canonic_id)
+        logger.debug("MQTT poller checking device %s: enabled=%s, interval=%s", 
+                    display_name, config["enabled"], config["interval"])
         if config["enabled"]:
             start_mqtt_polling(canonic_id)
             started += 1
     
     if started > 0:
         logger.info("Started MQTT polling for %d devices", started)
+    else:
+        logger.info("No devices with MQTT polling enabled")
