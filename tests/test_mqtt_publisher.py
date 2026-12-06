@@ -11,6 +11,7 @@ from mqtt_publisher import (
     _get_config,
     _sanitize_topic,
     _to_isoformat,
+    publish_account_status,
     publish_location,
 )
 
@@ -120,6 +121,14 @@ def test_publish_location(mock_client_class, mqtt_env):
     assert webui_config["device"]["identifiers"] == ["googlefindmy_webui"]
     assert webui_config["origin"]["name"]
     assert webui_config["components"]["status"]["platform"] == "binary_sensor"
+    account_component = webui_config["components"]["google_account"]
+    assert account_component["platform"] == "sensor"
+    assert account_component["state_topic"] == "googlefindmy/webui/google_account"
+    assert account_component["json_attributes_topic"] == (
+        "googlefindmy/webui/google_account/attributes"
+    )
+    # HA's sensor platform doesn't accept entity_category "config".
+    assert "entity_category" not in account_component
     assert "identifiers" not in webui_config
     tracker_topic = "homeassistant/device_tracker/googlefindmy_Test_Device_tracker/config"
     assert tracker_topic in discovery_topics
@@ -144,6 +153,52 @@ def test_publish_location(mock_client_class, mqtt_env):
     assert "homeassistant/button/googlefindmy_Test_Device_play_sound/config" in discovery_topics
     assert "homeassistant/button/googlefindmy_Test_Device_stop_sound/config" in discovery_topics
     assert "homeassistant/number/googlefindmy_Test_Device_poll_interval/config" in discovery_topics
+
+    mqtt_publisher.disconnect()
+
+
+@patch("mqtt_publisher._account_status_values")
+@patch("mqtt_publisher.mqtt.Client")
+def test_publish_account_status(mock_client_class, mock_status_values, mqtt_env):
+    """The Google account sensor publishes email state plus diagnostics."""
+    mock_client = Mock()
+    mock_client_class.return_value = mock_client
+    mock_result = Mock()
+    mock_result.rc = 0
+    mock_client.publish.return_value = mock_result
+    mock_status_values.return_value = {
+        "state": "me@example.com",
+        "attributes": {
+            "signed_in": True,
+            "api_queue_waiting": 0,
+            "username_present": True,
+        },
+    }
+
+    import mqtt_publisher
+    mqtt_publisher._mqtt_client = None
+    mqtt_publisher._configured = False
+    mqtt_publisher._discovered_devices.clear()
+    mqtt_publisher._device_registry.clear()
+
+    assert publish_account_status() is True
+
+    calls = mock_client.publish.call_args_list
+    topics = [c[0][0] for c in calls]
+    assert "googlefindmy/webui/google_account" in topics
+    assert "googlefindmy/webui/google_account/attributes" in topics
+
+    state_call = next(
+        c for c in calls if c[0][0] == "googlefindmy/webui/google_account"
+    )
+    assert state_call[0][1] == "me@example.com"
+
+    attrs_call = next(
+        c for c in calls if c[0][0] == "googlefindmy/webui/google_account/attributes"
+    )
+    attrs = json.loads(attrs_call[0][1])
+    assert attrs["signed_in"] is True
+    assert attrs["api_queue_waiting"] == 0
 
     mqtt_publisher.disconnect()
 

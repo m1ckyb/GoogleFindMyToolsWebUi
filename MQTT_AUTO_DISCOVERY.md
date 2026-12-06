@@ -88,7 +88,9 @@ enabled=true&interval=300
 ### State Topics
 Each tracker publishes to: `{topic_prefix}/{sanitized_device_name}/location`.
 The WebUI availability sensor uses `{topic_prefix}/webui/status`
-(`online`/`offline`).
+(`online`/`offline`). The WebUI Google account sensor uses
+`{topic_prefix}/webui/google_account` (email, or `Sign in required`) with
+diagnostics on `{topic_prefix}/webui/google_account/attributes`.
 
 Example: `googlefindmy/Michael_s_Wallet/location`
 

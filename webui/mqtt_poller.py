@@ -19,6 +19,11 @@ logger = logging.getLogger(__name__)
 # Track active polling tasks
 _polling_tasks: dict[str, asyncio.Task] = {}
 
+# Publishes the WebUI's Google account/auth status even when no tracker is
+# being polled (e.g. before the first device is set up, or after sign-out).
+_account_status_task: asyncio.Task | None = None
+_ACCOUNT_STATUS_INTERVAL_S = 60
+
 
 def get_mqtt_poll_config(canonic_id: str) -> dict[str, Any]:
     """Get MQTT polling configuration for a device.
@@ -185,6 +190,40 @@ def stop_all_polling() -> None:
     """Stop all MQTT polling tasks."""
     for canonic_id in list(_polling_tasks.keys()):
         stop_mqtt_polling(canonic_id)
+    stop_account_status_publisher()
+
+
+async def _account_status_loop() -> None:
+    """Keep the HA "Google account" sensor in sync with the auth store."""
+    while True:
+        try:
+            from mqtt_publisher import publish_account_status
+
+            publish_account_status()
+        except Exception as exc:  # noqa: BLE001 - a publish failure must not kill the loop
+            logger.debug("MQTT account status publish failed: %s", exc)
+        await asyncio.sleep(_ACCOUNT_STATUS_INTERVAL_S)
+
+
+def start_account_status_publisher() -> None:
+    """Start the periodic Google-account-status publisher (idempotent)."""
+    global _account_status_task
+    if _account_status_task is not None and not _account_status_task.done():
+        return
+    _account_status_task = asyncio.create_task(_account_status_loop())
+    logger.info(
+        "Started MQTT account-status publisher (every %ds)",
+        _ACCOUNT_STATUS_INTERVAL_S,
+    )
+
+
+def stop_account_status_publisher() -> None:
+    """Stop the periodic Google-account-status publisher."""
+    global _account_status_task
+    if _account_status_task is not None:
+        if not _account_status_task.done():
+            _account_status_task.cancel()
+        _account_status_task = None
 
 
 async def start_all_enabled() -> None:
@@ -193,7 +232,11 @@ async def start_all_enabled() -> None:
     Called during application startup.
     """
     from webui.forwarders.config_store import all_devices
-    
+
+    # Runs regardless of how many devices exist, so the WebUI's Google
+    # account sensor is populated even before any tracker is configured.
+    start_account_status_publisher()
+
     devices = all_devices()
     logger.info("MQTT poller startup: found %d devices", len(devices))
     started = 0

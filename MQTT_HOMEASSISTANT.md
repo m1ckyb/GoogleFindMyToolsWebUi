@@ -78,9 +78,18 @@ A parent device representing the WebUI itself:
 - **Manufacturer**: Google Find My Tools
 - **Model**: WebUI
 - **Configuration URL**: Link to your WebUI
-- **WebUI** (binary sensor): `online` while the WebUI is connected to the
-  broker, `offline` when it stops. Uses MQTT Last Will so an unexpected
+- **WebUI** (binary sensor, Diagnostic): `online` while the WebUI is connected
+  to the broker, `offline` when it stops. Uses MQTT Last Will so an unexpected
   shutdown still flips it to `offline`.
+- **Google account** (sensor): the signed-in email address, or
+  `Sign in required` when there is no usable Google account. It appears in the
+  device's main Sensors section (HA's sensor platform does not accept the
+  `config` entity category). Attributes show
+  `signed_in`, `shared_key_ready` (end-to-end encryption confirmed),
+  `auth_store_ok`, `needs_sign_in`, `needs_e2ee_confirmation`, the presence of
+  each credential (`username_present`, `aas_token_present`,
+  `fcm_credentials_present`, `shared_key_present`, `owner_key_present`) and
+  `api_queue_waiting` (requests queued behind the account-wide throttle).
 
 ### Per-Tracker Device
 
@@ -132,6 +141,8 @@ State updates are published to:
 ```
 googlefindmy/<sanitized_device_name>/location
 googlefindmy/webui/status
+googlefindmy/webui/google_account
+googlefindmy/webui/google_account/attributes
 ```
 
 Example: `googlefindmy/Michael_s_Wallet/location`

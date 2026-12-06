@@ -738,6 +738,118 @@ def disconnect() -> None:
     _device_registry.clear()
 
 
+def _account_status_values() -> dict[str, Any]:
+    """Read the current Google account/auth state from the WebUI stores.
+
+    Imports are deferred so ``mqtt_publisher`` can still be imported by the CLI
+    and the unit tests without booting the whole web app. Any failure degrades
+    to "Sign in required" instead of breaking the MQTT publisher.
+    """
+    status: dict[str, Any] = {
+        "logged_in": False,
+        "username": None,
+        "shared_key_ready": False,
+        "auth_store_ok": True,
+        "diagnostics": {},
+    }
+
+    try:
+        from webui import demo_mode
+
+        if demo_mode.is_demo_mode():
+            from webui import demo_data
+
+            demo = demo_data.demo_auth_status()
+            status.update({
+                "logged_in": bool(demo.get("logged_in")),
+                "username": demo.get("username"),
+                "shared_key_ready": bool(demo.get("shared_key_ready")),
+                "diagnostics": {
+                    item["name"]: bool(item["present"])
+                    for item in demo.get("diagnostics", [])
+                },
+            })
+        else:
+            from Auth.token_cache import get_cached_value, last_load_ok
+            from webui.auth_state import is_logged_in
+
+            keys = ["username", "aas_token", "fcm_credentials", "shared_key", "owner_key"]
+            status.update({
+                "logged_in": is_logged_in(),
+                "username": get_cached_value("username"),
+                "shared_key_ready": get_cached_value("shared_key") is not None,
+                "auth_store_ok": last_load_ok(),
+                "diagnostics": {key: get_cached_value(key) is not None for key in keys},
+            })
+    except Exception as exc:  # noqa: BLE001 - status must never break publishing
+        logger.debug("Could not read Google account status: %s", exc)
+
+    queue_waiting: int | None = None
+    try:
+        from webui.deps import query_gate
+
+        queue_waiting = query_gate.waiting
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not read Google API queue depth: %s", exc)
+
+    username = status.get("username")
+    logged_in = bool(status.get("logged_in"))
+    shared_key_ready = bool(status.get("shared_key_ready"))
+    auth_store_ok = bool(status.get("auth_store_ok"))
+
+    if not logged_in:
+        state = "Sign in required"
+    elif not shared_key_ready:
+        state = f"{username} (E2EE confirmation required)" if username else "E2EE confirmation required"
+    else:
+        state = username or "Signed in"
+
+    diagnostics = status.get("diagnostics") or {}
+    attributes: dict[str, Any] = {
+        "signed_in": logged_in,
+        "username": username,
+        "shared_key_ready": shared_key_ready,
+        "auth_store_ok": auth_store_ok,
+        "needs_sign_in": not logged_in or not auth_store_ok,
+        "needs_e2ee_confirmation": logged_in and not shared_key_ready,
+        "api_queue_waiting": queue_waiting,
+    }
+    attributes.update({
+        f"{name}_present": bool(present) for name, present in diagnostics.items()
+    })
+
+    return {"state": state, "attributes": attributes}
+
+
+def publish_account_status() -> bool:
+    """Publish the Google account/auth status for the WebUI device.
+
+    State topic carries the email (or a "Sign in required" message); the
+    attributes topic carries the per-credential presence flags and the current
+    Google API queue depth, so the Config page's diagnostics are visible in HA.
+    """
+    client = _ensure_client()
+    if not client:
+        return False
+
+    config = _get_config()
+    topic = f"{config['topic_prefix']}/webui/google_account"
+    info = _account_status_values()
+
+    try:
+        client.publish(topic, info["state"], qos=1, retain=True).wait_for_publish()
+        client.publish(
+            f"{topic}/attributes",
+            json.dumps(info["attributes"]),
+            qos=1,
+            retain=True,
+        ).wait_for_publish()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Failed to publish Google account status: %s", exc)
+        return False
+
+
 def publish_webui_discovery() -> bool:
     """Publish HA MQTT Discovery config for the WebUI itself.
 
@@ -759,6 +871,7 @@ def publish_webui_discovery() -> bool:
     config = _get_config()
     node_id = f"{config['topic_prefix']}_webui"
     status_topic = f"{config['topic_prefix']}/webui/status"
+    account_topic = f"{config['topic_prefix']}/webui/google_account"
 
     # Get WebUI version if available
     webui_version = os.getenv("WEBUI_VERSION", "dev")
@@ -790,7 +903,19 @@ def publish_webui_discovery() -> bool:
                 "device_class": "connectivity",
                 "entity_category": "diagnostic",
                 "icon": "mdi:web-check",
-            }
+            },
+            "google_account": {
+                "platform": "sensor",
+                "name": "Google account",
+                "unique_id": f"{node_id}_google_account",
+                "state_topic": account_topic,
+                "json_attributes_topic": f"{account_topic}/attributes",
+                "icon": "mdi:account-google",
+                # No entity_category: HA's sensor platform only accepts
+                # "diagnostic", not "config". Leaving it unset keeps the
+                # sensor in the device's main Sensors section where it is
+                # visible without expanding Diagnostic.
+            },
         },
     }
 
