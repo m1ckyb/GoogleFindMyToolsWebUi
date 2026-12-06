@@ -332,7 +332,16 @@ def _ensure_client() -> mqtt.Client | None:
     client = mqtt.Client(protocol=mqtt.MQTTv311)
     if config["username"]:
         client.username_pw_set(config["username"], config["password"])
-    
+
+    # Last will: if the WebUI disappears without a clean disconnect, Home
+    # Assistant marks the parent device's status sensor as offline.
+    client.will_set(
+        f"{config['topic_prefix']}/webui/status",
+        "offline",
+        qos=1,
+        retain=True,
+    )
+
     try:
         client.connect(config["host"], config["port"], keepalive=60)
         client.loop_start()
@@ -706,6 +715,18 @@ def disconnect() -> None:
     global _mqtt_client, _configured
     if _mqtt_client:
         try:
+            # Mark the parent WebUI device offline before dropping the
+            # connection (the retained online message would otherwise linger).
+            cfg = _get_config()
+            if cfg:
+                status_topic = f"{cfg['topic_prefix']}/webui/status"
+                result = _mqtt_client.publish(
+                    status_topic, "offline", qos=1, retain=True
+                )
+                result.wait_for_publish()
+        except Exception as exc:
+            logger.debug("Error publishing MQTT offline status: %s", exc)
+        try:
             _mqtt_client.loop_stop()
             _mqtt_client.disconnect()
             logger.info("MQTT client disconnected")
@@ -719,10 +740,15 @@ def disconnect() -> None:
 
 def publish_webui_discovery() -> bool:
     """Publish HA MQTT Discovery config for the WebUI itself.
-    
+
     Creates a parent device in HA that all trackers link to via via_device.
+    The payload uses HA's device-discovery schema: the device info lives under
+    ``device``, the entities under ``components`` (each needs a ``platform``),
+    and an ``origin`` block is required. The previous flat payload was rejected
+    by HA ("not a valid option at 'identifiers'").
+
     Should be called once on startup.
-    
+
     Returns:
         True if published successfully, False otherwise
     """
@@ -732,17 +758,40 @@ def publish_webui_discovery() -> bool:
 
     config = _get_config()
     node_id = f"{config['topic_prefix']}_webui"
+    status_topic = f"{config['topic_prefix']}/webui/status"
 
     # Get WebUI version if available
     webui_version = os.getenv("WEBUI_VERSION", "dev")
+    webui_url = os.getenv("WEBUI_URL") or (
+        f"http://{os.getenv('HOST', 'localhost')}:{os.getenv('PORT', '8080')}"
+    )
 
     device_config = {
-        "identifiers": [node_id],
-        "name": "Google Find My Tools WebUI",
-        "manufacturer": "Google Find My Tools",
-        "model": "WebUI",
-        "sw_version": webui_version,
-        "configuration_url": f"http://{os.getenv('HOST', 'localhost')}:{os.getenv('PORT', '8080')}",
+        "device": {
+            "identifiers": [node_id],
+            "name": "Google Find My Tools WebUI",
+            "manufacturer": "Google Find My Tools",
+            "model": "WebUI",
+            "sw_version": webui_version,
+            "configuration_url": webui_url,
+        },
+        "origin": {
+            "name": "Google Find My Tools WebUI",
+            "sw_version": webui_version,
+        },
+        "components": {
+            "status": {
+                "platform": "binary_sensor",
+                "name": "WebUI",
+                "unique_id": f"{node_id}_status",
+                "state_topic": status_topic,
+                "payload_on": "online",
+                "payload_off": "offline",
+                "device_class": "connectivity",
+                "entity_category": "diagnostic",
+                "icon": "mdi:web-check",
+            }
+        },
     }
 
     try:
@@ -754,6 +803,11 @@ def publish_webui_discovery() -> bool:
             retain=True,
         )
         result.wait_for_publish()
+
+        # Mark the parent device online. The MQTT last will flips this to
+        # "offline" if the WebUI goes away unexpectedly.
+        client.publish(status_topic, "online", qos=1, retain=True)
+
         logger.info("Published MQTT Discovery config for WebUI")
         return True
     except Exception as exc:

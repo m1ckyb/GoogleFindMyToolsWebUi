@@ -78,6 +78,9 @@ A parent device representing the WebUI itself:
 - **Manufacturer**: Google Find My Tools
 - **Model**: WebUI
 - **Configuration URL**: Link to your WebUI
+- **WebUI** (binary sensor): `online` while the WebUI is connected to the
+  broker, `offline` when it stops. Uses MQTT Last Will so an unexpected
+  shutdown still flips it to `offline`.
 
 ### Per-Tracker Device
 
@@ -106,7 +109,7 @@ Each Google Find My tracker gets its own device with the same sensors as the cus
 
 The WebUI uses Home Assistant's [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) protocol:
 
-1. **On Startup**: WebUI publishes a discovery config for itself
+1. **On Startup**: WebUI publishes a discovery config for itself and publishes `online` to `googlefindmy/webui/status`
 2. **On Every Location**: For each tracker, (re)publishes discovery configs and then the state update. Re-publishing on every update is deliberate: deleting the device in Home Assistant does not undo the retained location message, so it also makes a deleted tracker reappear on the next poll/locate.
 
 Discovery messages are published to:
@@ -128,6 +131,7 @@ homeassistant/button/googlefindmy_<device>_{locate_now,play_sound,stop_sound}/co
 State updates are published to:
 ```
 googlefindmy/<sanitized_device_name>/location
+googlefindmy/webui/status
 ```
 
 Example: `googlefindmy/Michael_s_Wallet/location`

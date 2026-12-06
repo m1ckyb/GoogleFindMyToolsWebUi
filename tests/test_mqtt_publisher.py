@@ -82,8 +82,9 @@ def test_publish_location(mock_client_class, mqtt_env):
     mock_client.loop_start.assert_called_once()
 
     # Verify publish was called multiple times:
-    # 1x WebUI discovery + 12x device discovery + 1x location = 14 total
-    assert mock_client.publish.call_count == 14
+    # 1x WebUI device discovery + 1x WebUI status + 12x device discovery
+    # + 1x location = 15 total
+    assert mock_client.publish.call_count == 15
 
     # Verify the last call is the location message
     calls = mock_client.publish.call_args_list
@@ -109,6 +110,17 @@ def test_publish_location(mock_client_class, mqtt_env):
     # Verify discovery config was published
     discovery_topics = [c[0][0] for c in calls[:-1]]
     assert "homeassistant/device/googlefindmy_webui/config" in discovery_topics
+
+    # The parent device discovery must use HA's device-discovery schema:
+    # device info under "device", entities under "components", plus "origin".
+    webui_call = next(
+        c for c in calls if c[0][0] == "homeassistant/device/googlefindmy_webui/config"
+    )
+    webui_config = json.loads(webui_call[0][1])
+    assert webui_config["device"]["identifiers"] == ["googlefindmy_webui"]
+    assert webui_config["origin"]["name"]
+    assert webui_config["components"]["status"]["platform"] == "binary_sensor"
+    assert "identifiers" not in webui_config
     tracker_topic = "homeassistant/device_tracker/googlefindmy_Test_Device_tracker/config"
     assert tracker_topic in discovery_topics
 
@@ -169,10 +181,11 @@ def test_discovery_always_forced(mock_client_class, mqtt_env):
     )
     second_call_count = mock_client.publish.call_count
 
-    # First publish: 1 WebUI + 12 device discovery + 1 location = 14
+    # First publish: 1 WebUI discovery + 1 WebUI status + 12 device discovery
+    # + 1 location = 15
     # Second publish: 12 device discovery + 1 location = 13 (WebUI already discovered)
-    assert first_call_count == 14
-    assert second_call_count == 27  # 14 + 13 (WebUI discovery only happens once)
+    assert first_call_count == 15
+    assert second_call_count == 28  # 15 + 13 (WebUI discovery only happens once)
 
     mqtt_publisher.disconnect()
 

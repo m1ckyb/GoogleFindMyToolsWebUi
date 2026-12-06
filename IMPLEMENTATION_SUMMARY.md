@@ -190,6 +190,7 @@ curl -X POST http://localhost:4321/settings/devices/{device_id}/mqtt \
 
 ### State Topics
 - `{prefix}/{device_name}/location` - Location data (JSON)
+- `{prefix}/webui/status` - `online`/`offline` for the parent WebUI device
 
 ### Discovery Topics
 - `homeassistant/device_tracker/{node_id}/config`

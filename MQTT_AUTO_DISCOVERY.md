@@ -86,7 +86,9 @@ enabled=true&interval=300
 ## MQTT Topics
 
 ### State Topics
-Each tracker publishes to: `{topic_prefix}/{sanitized_device_name}/location`
+Each tracker publishes to: `{topic_prefix}/{sanitized_device_name}/location`.
+The WebUI availability sensor uses `{topic_prefix}/webui/status`
+(`online`/`offline`).
 
 Example: `googlefindmy/Michael_s_Wallet/location`
 
@@ -117,7 +119,8 @@ Home Assistant MQTT Discovery topics:
 - `homeassistant/sensor/{node_id}_{sensor_name}/config`
 - `homeassistant/number/{node_id}_poll_interval/config`
 - `homeassistant/button/{node_id}_{button_name}/config`
-- `homeassistant/device/{node_id}/config` (parent device)
+- `homeassistant/device/{node_id}/config` (parent device; HA device-discovery
+  schema with `device`, `origin` and `components`)
 
 ### Command Topics
 Buttons publish to:
