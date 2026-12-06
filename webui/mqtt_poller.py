@@ -94,6 +94,12 @@ async def _poll_device(canonic_id: str) -> None:
                 locations = await locate_device(canonic_id, display_name)
                 
                 if locations:
+                    # Update device_location_store so WebUI sees the new location
+                    try:
+                        device_location_store.set_last_location(canonic_id, locations, int(time.time()))
+                    except Exception as exc:
+                        logger.warning("MQTT poller: failed to update device_location_store for %s: %s", display_name, exc)
+                    
                     # Publish to MQTT
                     try:
                         from mqtt_publisher import publish_location
