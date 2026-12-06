@@ -403,7 +403,8 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "unique_id": f"{node_id}_tracker",
                 "state_topic": state_topic,
                 "json_attributes_topic": state_topic,
-                # Don't use value_template - let HA determine state from GPS coordinates and zones
+                # Use in_zones attribute to determine state, fallback to not_home/unknown
+                "value_template": "{{ value_json.in_zones[0].replace('zone.', '') if value_json.in_zones and value_json.in_zones|length > 0 else ('not_home' if value_json.latitude and value_json.longitude else 'unknown') }}",
                 "latitude_value_template": "{{ value_json.latitude }}",
                 "longitude_value_template": "{{ value_json.longitude }}",
                 "gps_accuracy_value_template": "{{ value_json.accuracy }}",
