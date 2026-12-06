@@ -63,7 +63,8 @@ After the first location update (poll or locate), devices will **automatically a
 - You'll see "Google Find My Tools WebUI" as a parent device
 - Each tracker appears as a child device with:
   - **Device Tracker**: For location/zone automations
-  - **8 Sensors**: Last Location, Last Seen, Location Status, Plus Code, Accuracy, Battery, Source, Discarded Coarse Fix
+  - **7 Sensors**: Last Location, Last Seen, Location Status, Accuracy, Battery, Source, Discarded Coarse Fix
+  - **1 Number**: Poll Interval (60–86400 seconds)
   - **3 Buttons**: Locate Now, Play Sound, Stop Sound
 
 This matches the functionality of the custom Google Find My integration, but uses standard MQTT auto-discovery.
@@ -86,11 +87,10 @@ Each Google Find My tracker gets its own device with the same sensors as the cus
 - **Last Location**: Human-readable coordinates (e.g., "-34.429333, 150.888143")
 - **Last Seen**: Timestamp of last location report (device class: timestamp)
 - **Location status**: OK (within 30 min), STALE (30 min - 24 hrs), OLD (> 24 hrs)
-- **Plus Code**: Open Location Code for the coordinates
 - **Accuracy**: Location accuracy in meters
 - **Battery**: Battery percentage (if available)
 - **Source**: Whether update came from "poll", "locate", or "manual"
-- **Discarded coarse fix**: Diagnostic info (always "None" in WebUI)
+- **Discarded coarse fix**: "Not applicable" - the WebUI has no accuracy gate, so it never discards a coarse fix
 
 **Buttons:**
 - **Locate now**: Trigger an immediate location request
@@ -107,8 +107,7 @@ Each Google Find My tracker gets its own device with the same sensors as the cus
 The WebUI uses Home Assistant's [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) protocol:
 
 1. **On Startup**: WebUI publishes a discovery config for itself
-2. **On First Location**: For each tracker, publishes discovery configs
-3. **On Subsequent Locations**: Only publishes state updates (no rediscovery)
+2. **On Every Location**: For each tracker, (re)publishes discovery configs and then the state update. Re-publishing on every update is deliberate: deleting the device in Home Assistant does not undo the retained location message, so it also makes a deleted tracker reappear on the next poll/locate.
 
 Discovery messages are published to:
 ```
@@ -116,8 +115,12 @@ homeassistant/device/googlefindmy_webui/config
 homeassistant/device_tracker/googlefindmy_<device>_tracker/config
 homeassistant/sensor/googlefindmy_<device>_accuracy/config
 homeassistant/sensor/googlefindmy_<device>_last_seen/config
+homeassistant/sensor/googlefindmy_<device>_location_status/config
 homeassistant/sensor/googlefindmy_<device>_battery/config
 homeassistant/sensor/googlefindmy_<device>_source/config
+homeassistant/sensor/googlefindmy_<device>_discarded_coarse_fix/config
+homeassistant/number/googlefindmy_<device>_poll_interval/config
+homeassistant/button/googlefindmy_<device>_{locate_now,play_sound,stop_sound}/config
 ```
 
 ### Topic Structure
@@ -137,6 +140,7 @@ Payload format:
   "latitude": -34.4293329,
   "longitude": 150.8881427,
   "accuracy": 32.16,
+  "gps_accuracy": 32.16,
   "last_seen": "2026-12-05T13:56:32+00:00",
   "battery_level": null,
   "source": "poll",
@@ -145,10 +149,14 @@ Payload format:
   "status_id": 1,
   "last_location": "-34.429333, 150.888143",
   "location_status": "OK",
-  "plus_code": "RVRJ8V6Q",
-  "discarded_coarse_fix": "None"
+  "discarded_coarse_fix": "Not applicable"
 }
 ```
+
+Home Assistant derives the device tracker state (a zone such as `home`, or
+`not_home`) from `latitude`/`longitude`/`gps_accuracy`; there is deliberately
+no `state_topic` or `value_template` on the tracker, because either would
+override the zone calculation with a literal state.
 
 ### Command Topics
 

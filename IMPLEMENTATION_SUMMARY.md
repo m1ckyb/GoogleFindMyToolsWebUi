@@ -14,28 +14,30 @@ Successfully implemented a comprehensive MQTT integration that provides:
 The device tracker entity in Home Assistant was showing "unknown" state instead of proper zone-based states (home/not_home/zone names).
 
 ### Root Cause
-The MQTT device tracker was missing a `value_template` to properly resolve the state from GPS coordinates. Home Assistant needs this template to determine the initial state before applying zone logic.
+The discovery config set `state_topic` on the tracker without a `value_template`, so Home Assistant stored the entire JSON payload as `location_name`. That payload is longer than the state limit, so Home Assistant showed `unknown`. Adding a template that returned a literal `not_home` only made things worse: `location_name` takes precedence over the GPS/zone calculation, so the tracker could never become `home`.
 
 ### Solution
-Added a `value_template` that:
-- Returns "not_home" when latitude and longitude are defined
-- Returns "unknown" when coordinates are missing
-- Allows Home Assistant to override with zone names when applicable
+Removed `state_topic`/`value_template` from the tracker entirely and kept only
+`json_attributes_topic` plus `source_type: gps`. Home Assistant now reads
+`latitude`, `longitude` and `gps_accuracy` from the payload and computes the
+zone state itself (`home`, another zone's name, or `not_home`).
 
 ## New Features Implemented
 
-### 1. Enhanced Device Tracker State Resolution
+### 1. Zone-Based Device Tracker State
 **File**: `mqtt_publisher.py`
 
-Added `value_template` to device tracker discovery config:
+The tracker discovery config is now:
 ```python
-"value_template": "{% if value_json.latitude is defined and value_json.longitude is defined %}not_home{% else %}unknown{% endif %}"
+{
+    "json_attributes_topic": state_topic,
+    "source_type": "gps",
+}
 ```
 
-This ensures:
-- Device tracker shows "not_home" when coordinates are available
-- Home Assistant can override with zone names when device is in a zone
-- Falls back to "unknown" only when no coordinates are present
+The location payload also includes `gps_accuracy` because that is the key
+Home Assistant reads for the tracker's accuracy (the human-facing Accuracy
+sensor still uses `accuracy`).
 
 ### 2. Automatic Location Polling
 **File**: `webui/mqtt_poller.py` (new)
@@ -87,6 +89,7 @@ Expanded location payload to include:
   "latitude": -34.4293329,
   "longitude": 150.8881427,
   "accuracy": 32.16,
+  "gps_accuracy": 32.16,
   "last_seen": "2026-12-05T13:56:32+00:00",
   "battery_level": null,
   "source": "poll",
@@ -95,8 +98,7 @@ Expanded location payload to include:
   "status_id": 1,
   "last_location": "-34.429333, 150.888143",
   "location_status": "STALE",
-  "plus_code": "7CHQ7QVG",
-  "discarded_coarse_fix": "None"
+  "discarded_coarse_fix": "Not applicable"
 }
 ```
 
@@ -108,15 +110,17 @@ Now creates 12 entities per device (up from 5):
 **Device Tracker** (1):
 - GPS coordinates with zone-based state
 
-**Sensors** (8):
+**Sensors** (7):
 1. Last Location - Human-readable coordinates
 2. Last Seen - Timestamp of last update
 3. Location Status - OK/STALE/OLD based on age
-4. Plus Code - Open Location Code
-5. Accuracy - Location accuracy in meters
-6. Battery - Battery level percentage
-7. Source - How location was obtained
-8. Discarded Coarse Fix - Diagnostic field
+4. Accuracy - Location accuracy in meters
+5. Battery - Battery level percentage
+6. Source - How location was obtained
+7. Discarded Coarse Fix - Always "Not applicable" (no accuracy gate in the WebUI)
+
+**Number** (1):
+1. Poll Interval - Automatic polling interval in seconds (60-86400)
 
 **Buttons** (3):
 1. Locate Now - Trigger immediate location
@@ -190,6 +194,7 @@ curl -X POST http://localhost:4321/settings/devices/{device_id}/mqtt \
 ### Discovery Topics
 - `homeassistant/device_tracker/{node_id}/config`
 - `homeassistant/sensor/{node_id}_{sensor}/config`
+- `homeassistant/number/{node_id}_poll_interval/config`
 - `homeassistant/button/{node_id}_{button}/config`
 - `homeassistant/device/{node_id}/config`
 
@@ -238,7 +243,7 @@ Created comprehensive documentation:
 ## Files Changed
 
 ### Modified Files
-1. `mqtt_publisher.py` - Enhanced with value_template and expanded payload
+1. `mqtt_publisher.py` - Zone-based tracker state and expanded payload
 2. `webui/main.py` - Added MQTT poller lifecycle management
 3. `webui/routers/settings.py` - Added MQTT polling configuration API
 4. `MQTT_HOMEASSISTANT.md` - Updated documentation
@@ -274,7 +279,7 @@ To use the new features:
 
 - Automatic polling is independent from forwarding - you can use one, both, or neither
 - Minimum polling interval is 60 seconds to prevent API abuse
-- Device tracker state will show "not_home" by default, or zone name if in a zone
+- Device tracker state comes from GPS coordinates: a zone name when inside one, otherwise "not_home"
 - All entities are automatically discovered - no manual configuration needed
 - Button commands are executed asynchronously and logged
 

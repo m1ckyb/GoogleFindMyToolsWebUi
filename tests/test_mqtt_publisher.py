@@ -97,17 +97,30 @@ def test_publish_location(mock_client_class, mqtt_env):
     assert payload["latitude"] == 37.7749
     assert payload["longitude"] == -122.4194
     assert payload["accuracy"] == 10.0
+    # Home Assistant reads GPS accuracy from this key - see the tracker fix.
+    assert payload["gps_accuracy"] == 10.0
     assert payload["battery_level"] == 85
     assert payload["source"] == "poll"
     assert "last_seen" in payload
     assert "last_location" in payload
     assert "location_status" in payload
-    assert "discarded_coarse_fix" in payload
+    assert payload["discarded_coarse_fix"] == "Not applicable"
 
     # Verify discovery config was published
     discovery_topics = [c[0][0] for c in calls[:-1]]
     assert "homeassistant/device/googlefindmy_webui/config" in discovery_topics
-    assert "homeassistant/device_tracker/googlefindmy_Test_Device_tracker/config" in discovery_topics
+    tracker_topic = "homeassistant/device_tracker/googlefindmy_Test_Device_tracker/config"
+    assert tracker_topic in discovery_topics
+
+    # The device_tracker must not set a state_topic/value_template: those make
+    # HA use the raw JSON payload (or a literal not_home) as location_name and
+    # bypass its zone calculation. json_attributes_topic is enough.
+    tracker_call = next(c for c in calls if c[0][0] == tracker_topic)
+    tracker_config = json.loads(tracker_call[0][1])
+    assert "state_topic" not in tracker_config
+    assert "value_template" not in tracker_config
+    assert tracker_config["json_attributes_topic"] == "googlefindmy/Test_Device/location"
+    assert tracker_config["source_type"] == "gps"
     assert "homeassistant/sensor/googlefindmy_Test_Device_last_location/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_last_seen/config" in discovery_topics
     assert "homeassistant/sensor/googlefindmy_Test_Device_location_status/config" in discovery_topics

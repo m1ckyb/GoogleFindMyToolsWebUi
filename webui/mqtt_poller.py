@@ -80,6 +80,7 @@ async def _poll_device(canonic_id: str) -> None:
     display_name = device_cfg.get("display_name", canonic_id)
     logger.info("MQTT poller started for %s", display_name)
     
+    first_poll = True
     try:
         while True:
             # Get current config (in case it changed)
@@ -89,7 +90,12 @@ async def _poll_device(canonic_id: str) -> None:
                 logger.info("MQTT polling disabled for %s, stopping poller", display_name)
                 break
             
-            # Poll for location
+            # Poll for location. The first pass runs immediately at startup
+            # rather than waiting one interval, so a previously-set poll
+            # interval refreshes the stored location as soon as the app is up.
+            poll_failed = False
+            if first_poll:
+                logger.info("MQTT poller: running initial poll for %s", display_name)
             try:
                 locations = await locate_device(canonic_id, display_name)
                 
@@ -122,13 +128,20 @@ async def _poll_device(canonic_id: str) -> None:
                     except Exception as exc:
                         logger.warning("MQTT poller: failed to publish location for %s: %s", display_name, exc)
                 else:
-                    logger.debug("MQTT poller: no location found for %s", display_name)
+                    if first_poll:
+                        logger.info("MQTT poller: initial poll found no location for %s", display_name)
+                    else:
+                        logger.debug("MQTT poller: no location found for %s", display_name)
             
             except Exception as exc:
+                poll_failed = True
                 logger.warning("MQTT poller: locate failed for %s: %s", display_name, exc)
             
-            # Wait for next poll
-            await asyncio.sleep(config["interval"])
+            first_poll = False
+            # Wait for next poll. After a failure retry sooner than the full
+            # interval (auth/session may still be settling right after start).
+            delay = min(60, config["interval"]) if poll_failed else config["interval"]
+            await asyncio.sleep(delay)
     
     except asyncio.CancelledError:
         logger.info("MQTT poller cancelled for %s", display_name)

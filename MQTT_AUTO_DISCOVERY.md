@@ -24,11 +24,13 @@ The integration creates the following entities for each tracker:
   - OK: Within 30 minutes
   - STALE: 30 minutes to 24 hours
   - OLD: Older than 24 hours
-- **Plus Code**: Open Location Code for the coordinates
 - **Accuracy**: Location accuracy in meters
 - **Battery**: Battery level percentage (if available)
 - **Source**: How the location was obtained (poll/locate/manual)
-- **Discarded Coarse Fix**: Diagnostic field (always "None")
+- **Discarded Coarse Fix**: "Not applicable" - the WebUI has no accuracy gate, so it never discards a coarse fix
+
+#### Number
+- **Poll Interval**: Automatic polling interval in seconds (60-86400)
 
 #### Buttons
 - **Locate Now**: Trigger an immediate location update
@@ -96,6 +98,7 @@ Example: `googlefindmy/Michael_s_Wallet/location`
   "latitude": -34.4293329,
   "longitude": 150.8881427,
   "accuracy": 32.16,
+  "gps_accuracy": 32.16,
   "last_seen": "2026-12-05T13:56:32+00:00",
   "battery_level": null,
   "source": "poll",
@@ -104,8 +107,7 @@ Example: `googlefindmy/Michael_s_Wallet/location`
   "status_id": 1,
   "last_location": "-34.429333, 150.888143",
   "location_status": "STALE",
-  "plus_code": "7CHQ7QVG",
-  "discarded_coarse_fix": "None"
+  "discarded_coarse_fix": "Not applicable"
 }
 ```
 
@@ -113,6 +115,7 @@ Example: `googlefindmy/Michael_s_Wallet/location`
 Home Assistant MQTT Discovery topics:
 - `homeassistant/device_tracker/{node_id}/config`
 - `homeassistant/sensor/{node_id}_{sensor_name}/config`
+- `homeassistant/number/{node_id}_poll_interval/config`
 - `homeassistant/button/{node_id}_{button_name}/config`
 - `homeassistant/device/{node_id}/config` (parent device)
 
@@ -148,11 +151,17 @@ Buttons publish to:
 
 ### Device Tracker State Resolution
 
-The device tracker uses a `value_template` to resolve its state:
-- If latitude and longitude are defined: state = "not_home"
-- Otherwise: state = "unknown"
+The device tracker has no `state_topic` or `value_template`. Home Assistant
+computes the state entirely from the `latitude`, `longitude` and
+`gps_accuracy` fields delivered on `json_attributes_topic`:
 
-Home Assistant then overrides this with zone-based states when the device is within a defined zone.
+- Inside a configured zone: the zone name (`home`, or a custom zone's name)
+- Outside every zone: `not_home`
+- No location received yet: `unknown`
+
+Setting `state_topic`/`value_template` on a GPS tracker overrides that
+calculation with a literal state (for example the raw JSON payload, or
+`not_home`), which is why they are deliberately omitted.
 
 ## Usage Examples
 
@@ -193,7 +202,11 @@ automation:
 
 ### Device Tracker Shows "Unknown"
 - This is normal if Home Assistant hasn't received a location yet
-- The state will update to "not_home" or a zone name after the first location
+- The state becomes a zone name or `not_home` after the first location
+- If it stays `unknown` after a location is published, reload the MQTT
+  integration once (Settings -> Devices & Services -> MQTT -> Reload). This
+  is only needed for entities that were created by an older version which
+  configured a `state_topic`; newly discovered entities are correct.
 
 ### Automatic Polling Not Working
 1. Check device configuration: `GET /settings/devices/{canonic_id}/mqtt`
@@ -228,4 +241,3 @@ Potential improvements:
 
 - [Home Assistant MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 - [Home Assistant Device Tracker](https://www.home-assistant.io/integrations/device_tracker/)
-- [Open Location Code (Plus Code)](https://plus.codes/)

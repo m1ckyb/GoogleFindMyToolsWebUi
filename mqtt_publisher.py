@@ -401,12 +401,14 @@ def publish_discovery(device_id: str, device_name: str, force: bool = False) -> 
                 "device": device_block,
                 "name": None,  # Use device name
                 "unique_id": f"{node_id}_tracker",
-                "state_topic": state_topic,
+                # Do NOT set state_topic here. Home Assistant derives the
+                # tracker state (zone name / not_home) from the latitude and
+                # longitude in the json_attributes payload. If state_topic is
+                # set without a value_template, HA uses the whole JSON payload
+                # as the state; that is >255 characters so HA falls back to
+                # "unknown". A value_template that returns "not_home" instead
+                # overrides zone detection, so leave both out.
                 "json_attributes_topic": state_topic,
-                # Don't use value_template for GPS trackers - HA determines state from zones automatically
-                "latitude_value_template": "{{ value_json.latitude }}",
-                "longitude_value_template": "{{ value_json.longitude }}",
-                "gps_accuracy_value_template": "{{ value_json.accuracy }}",
                 "source_type": "gps",
                 "icon": "mdi:map-marker",
             },
@@ -658,7 +660,10 @@ def publish_location(
     # Compute additional fields
     last_location = _format_last_location(latitude, longitude)
     location_status = _compute_location_status(last_seen)
-    discarded_coarse_fix = "None"  # Not available in the WebUI
+    # The WebUI does not run an accuracy gate, so it never discards a coarse
+    # fix. Say so explicitly instead of publishing the bare placeholder "None"
+    # (Home Assistant would show that as a literal, meaningless state).
+    discarded_coarse_fix = "Not applicable"
 
     payload = {
         "device_id": device_id,
@@ -676,6 +681,14 @@ def publish_location(
         "location_status": location_status,
         "discarded_coarse_fix": discarded_coarse_fix,
     }
+
+    # Home Assistant's MQTT device_tracker reads accuracy from the
+    # `gps_accuracy` attribute, not `accuracy`. Keep `accuracy` for backwards
+    # compatibility, but send `gps_accuracy` as well so the tracker gets the
+    # real accuracy instead of HA's 0 m default. Omit it when unknown, since a
+    # present-but-invalid value makes HA log a warning.
+    if accuracy is not None:
+        payload["gps_accuracy"] = accuracy
 
     try:
         result = client.publish(topic, json.dumps(payload), qos=1, retain=True)
